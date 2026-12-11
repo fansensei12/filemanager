@@ -62,8 +62,10 @@ class FileAdapter(
     fun clearSelection() { selected.clear(); notifyDataSetChanged(); onSelectionChanged(0) }
 
     private fun toggle(f: File) {
+        val wasEmpty = selected.isEmpty()
         if (!selected.remove(f)) selected.add(f)
-        notifyItemChanged(items.indexOf(f))
+        // Masuk/keluar mode pilih -> checkbox muncul/hilang di semua baris
+        if (wasEmpty || selected.isEmpty()) notifyDataSetChanged() else notifyItemChanged(items.indexOf(f))
         onSelectionChanged(selected.size)
     }
 
@@ -83,15 +85,21 @@ class FileAdapter(
         h.date.text = fmt.format(Date(f.lastModified()))
         h.type.text = k.label
         h.size.text = if (f.isDirectory) "" else Formatter.formatShortFileSize(h.itemView.context, f.length())
+        h.check.visibility = if (selected.isNotEmpty()) View.VISIBLE else View.GONE
         h.check.setOnCheckedChangeListener(null)
         h.check.isChecked = isSel
         h.check.setOnClickListener { toggle(f) }
         h.itemView.isActivated = isSel
         h.itemView.setOnClickListener { if (selected.isNotEmpty()) toggle(f) else onOpen(f) }
         h.itemView.setOnLongClickListener {
-            // Tekan lama = mulai drag. Item yang belum dipilih otomatis ikut dipilih.
-            if (f !in selected) { selected.add(f); notifyItemChanged(items.indexOf(f)); onSelectionChanged(selected.size) }
-            onDrag(h.itemView, selected.toList())
+            when {
+                // Tekan lama pertama: masuk mode pilih (checkbox muncul) dan pilih item ini
+                selected.isEmpty() -> { selected.add(f); notifyDataSetChanged(); onSelectionChanged(1) }
+                // Dalam mode pilih: tekan lama item yang belum dipilih = ikut dipilih
+                f !in selected -> toggle(f)
+                // Tekan lama item yang sudah dipilih = seret semua yang dipilih ke aplikasi lain
+                else -> onDrag(h.itemView, selected.toList())
+            }
             true
         }
     }

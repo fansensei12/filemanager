@@ -28,22 +28,36 @@ import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
+    private class Tab(var dir: File)
+
     private val root: File = Environment.getExternalStorageDirectory()
     private var current: File = root
     private var loaded = false
     private var asked = false
     private var sortKey = 0          // 0 nama, 1 tanggal, 2 jenis, 3 ukuran
     private var asc = true
+    private val tabs = mutableListOf<Tab>()
+    private var activeTab = 0
+    private var clipFiles: List<File> = emptyList()
+    private var clipCut = false
+
     private lateinit var adapter: FileAdapter
     private lateinit var pathText: TextView
     private lateinit var statusText: TextView
     private lateinit var selectionText: TextView
     private lateinit var emptyText: TextView
+    private lateinit var tabContainer: LinearLayout
+    private lateinit var btnCopy: TextView
+    private lateinit var btnCut: TextView
+    private lateinit var btnPaste: TextView
     private lateinit var btnExtract: TextView
     private lateinit var btnRename: TextView
+    private lateinit var btnNone: TextView
     private lateinit var headers: List<TextView>
     private val headerTitles = listOf("Nama", "Tanggal diubah", "Jenis", "Ukuran")
     private val placeViews = mutableListOf<Pair<View, File>>()
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,8 +66,16 @@ class MainActivity : AppCompatActivity() {
         statusText = findViewById(R.id.statusText)
         selectionText = findViewById(R.id.selectionText)
         emptyText = findViewById(R.id.emptyText)
+        tabContainer = findViewById(R.id.tabContainer)
+        btnCopy = findViewById(R.id.btnCopy)
+        btnCut = findViewById(R.id.btnCut)
+        btnPaste = findViewById(R.id.btnPaste)
         btnExtract = findViewById(R.id.btnExtract)
         btnRename = findViewById(R.id.btnRename)
+        btnNone = findViewById(R.id.btnNone)
+
+        tabs.add(Tab(root))
+        renderTabs()
 
         headers = listOf(R.id.hName, R.id.hDate, R.id.hType, R.id.hSize).map { findViewById<TextView>(it) }
         headers.forEachIndexed { i, h ->
@@ -71,7 +93,10 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnUp).setOnClickListener { goUp() }
         findViewById<View>(R.id.btnRefresh).setOnClickListener { load(current) }
         findViewById<View>(R.id.btnAll).setOnClickListener { adapter.selectAll() }
-        findViewById<View>(R.id.btnNone).setOnClickListener { adapter.clearSelection() }
+        btnNone.setOnClickListener { adapter.clearSelection() }
+        btnCopy.setOnClickListener { copySelected(false) }
+        btnCut.setOnClickListener { copySelected(true) }
+        btnPaste.setOnClickListener { pasteHere() }
         btnExtract.setOnClickListener { extractSelected() }
         btnRename.setOnClickListener { renameSelected() }
 
@@ -89,6 +114,8 @@ class MainActivity : AppCompatActivity() {
             v.findViewById<TextView>(R.id.placeLabel).text = label
             v.findViewById<ImageView>(R.id.placeIcon).setImageResource(icon)
             v.setOnClickListener { load(dir) }
+            // Tekan lama lokasi = buka di tab baru
+            v.setOnLongClickListener { openInNewTab(dir); true }
             sidebar.addView(v)
             placeViews.add(Pair(v, dir))
         }
@@ -128,6 +155,52 @@ class MainActivity : AppCompatActivity() {
         if (hasAccess()) load(current)
     }
 
+    // ---------------- Tab ----------------
+
+    private fun renderTabs() {
+        tabContainer.removeAllViews()
+        tabs.forEachIndexed { i, t ->
+            val v = layoutInflater.inflate(R.layout.item_tab, tabContainer, false)
+            v.findViewById<TextView>(R.id.tabTitle).text =
+                if (t.dir.path == root.path) "Penyimpanan internal" else t.dir.name
+            val close = v.findViewById<View>(R.id.tabClose)
+            close.visibility = if (tabs.size > 1) View.VISIBLE else View.GONE
+            close.setOnClickListener { closeTab(i) }
+            v.isActivated = (i == activeTab)
+            v.setOnClickListener { switchTab(i) }
+            tabContainer.addView(v)
+        }
+        val add = layoutInflater.inflate(R.layout.item_tab_add, tabContainer, false)
+        add.setOnClickListener { openInNewTab(current) }
+        tabContainer.addView(add)
+    }
+
+    private fun openInNewTab(dir: File) {
+        tabs.add(Tab(dir))
+        activeTab = tabs.size - 1
+        load(dir)
+    }
+
+    private fun switchTab(i: Int) {
+        if (i == activeTab || i !in tabs.indices) return
+        activeTab = i
+        load(tabs[i].dir.takeIf { it.exists() } ?: root)
+    }
+
+    private fun closeTab(i: Int) {
+        if (tabs.size <= 1 || i !in tabs.indices) return
+        tabs.removeAt(i)
+        if (i < activeTab) {
+            activeTab--
+            renderTabs()
+        } else {
+            if (i == activeTab) activeTab = minOf(i, tabs.size - 1)
+            load(tabs[activeTab].dir.takeIf { it.exists() } ?: root)
+        }
+    }
+
+    // ---------------- Daftar file ----------------
+
     private fun comparator(): Comparator<File> {
         val base: Comparator<File> = when (sortKey) {
             1 -> compareBy<File> { it.lastModified() }
@@ -140,6 +213,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun load(dir: File) {
         current = dir; loaded = true
+        if (activeTab in tabs.indices) tabs[activeTab].dir = dir
+        renderTabs()
         val list = (dir.listFiles()?.toList() ?: emptyList())
             .sortedWith(compareBy<File> { !it.isDirectory }.then(comparator()))
         pathText.text = dir.path
@@ -163,12 +238,78 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateStatus(sel: Int) {
         val total = adapter.itemCount
-        selectionText.text = if (sel > 0) "$sel dipilih" else ""
+        val mode = sel > 0
+        selectionText.text = if (mode) "$sel dipilih" else ""
+        btnCopy.isEnabled = mode
+        btnCut.isEnabled = mode
+        btnNone.isEnabled = mode
+        btnPaste.isEnabled = clipFiles.isNotEmpty()
         btnRename.isEnabled = sel == 1
         btnExtract.isEnabled = adapter.selected.any { it.isFile && Archives.isArchive(it) }
-        statusText.text = if (sel > 0)
-            "$sel dari $total item dipilih  \u2022  tekan lama item terpilih lalu seret ke aplikasi lain"
-        else "$total item  \u2022  tekan lama file/folder untuk menyeretnya ke aplikasi lain"
+        // Header "Nama" ikut bergeser saat checkbox muncul/hilang
+        headers[0].setPaddingRelative(dp(if (mode) 88 else 48), 0, 0, 0)
+        val clip = if (clipFiles.isNotEmpty())
+            "  \u2022  Clipboard: ${clipFiles.size} item (${if (clipCut) "potong" else "salin"})" else ""
+        statusText.text = if (mode)
+            "$sel dari $total item dipilih  \u2022  tekan lama item terpilih untuk menyeret ke aplikasi lain$clip"
+        else "$total item  \u2022  tekan lama file/folder untuk memilih$clip"
+    }
+
+    // ---------------- Salin / Potong / Tempel ----------------
+
+    private fun copySelected(cut: Boolean) {
+        if (adapter.selected.isEmpty()) return
+        clipFiles = adapter.selected.toList()
+        clipCut = cut
+        toast("${clipFiles.size} item ${if (cut) "dipotong" else "disalin"}. Buka folder tujuan (bisa di tab lain) lalu tekan Tempel")
+        adapter.clearSelection()
+    }
+
+    private fun uniqueTarget(dir: File, src: File): File {
+        var t = File(dir, src.name)
+        if (!t.exists()) return t
+        val dot = src.name.lastIndexOf('.')
+        val hasExt = src.isFile && dot > 0
+        val base = if (hasExt) src.name.substring(0, dot) else src.name
+        val ext = if (hasExt) src.name.substring(dot) else ""
+        var i = 2
+        while (t.exists()) { t = File(dir, "$base ($i)$ext"); i++ }
+        return t
+    }
+
+    private fun pasteHere() {
+        if (clipFiles.isEmpty()) return
+        val files = clipFiles
+        val cut = clipCut
+        val dest = current
+        val dlg = AlertDialog.Builder(this).setTitle(if (cut) "Memindahkan..." else "Menyalin...")
+            .setMessage("Mohon tunggu").setCancelable(false).show()
+        Thread {
+            var n = 0
+            val errors = mutableListOf<String>()
+            for (src in files) {
+                try {
+                    if (!src.exists()) continue
+                    if (src.isDirectory && (dest.path == src.path || dest.path.startsWith(src.path + "/"))) {
+                        errors.add("${src.name}: tidak bisa ditempel ke dalam dirinya sendiri"); continue
+                    }
+                    if (cut && src.parentFile?.path == dest.path) continue
+                    val target = uniqueTarget(dest, src)
+                    val ok = if (cut) (src.renameTo(target) || (src.copyRecursively(target) && src.deleteRecursively()))
+                             else src.copyRecursively(target)
+                    if (ok) n++ else errors.add("${src.name}: gagal")
+                } catch (e: Throwable) {
+                    errors.add("${src.name}: ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+            runOnUiThread {
+                dlg.dismiss()
+                if (cut) clipFiles = emptyList()
+                load(current)
+                toast(if (errors.isEmpty()) "Selesai: $n item ${if (cut) "dipindahkan" else "ditempel"}"
+                      else "Selesai ($n item). Gagal: " + errors.joinToString("; "))
+            }
+        }.start()
     }
 
     private fun mimeOf(f: File) = MimeTypeMap.getSingleton()

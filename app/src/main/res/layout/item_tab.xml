@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content" android:layout_height="36dp"
+    android:layout_marginEnd="4dp" android:orientation="horizontal" android:gravity="center_vertical"
+    android:minWidth="120dp" android:paddingStart="12dp" android:paddingEnd="6dp"
+    android:background="@drawable/bg_tab" android:clickable="true" android:focusable="true">
+    <ImageView android:layout_width="16dp" android:layout_height="16dp"
+        android:src="@drawable/ic_folder" android:tint="#F5A800" />
+    <TextView android:id="@+id/tabTitle" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_marginStart="8dp" android:maxWidth="150dp" android:singleLine="true" android:ellipsize="end"
+        android:textSize="13sp" android:textColor="#1B2430" />
+    <ImageView android:id="@+id/tabClose" android:layout_width="24dp" android:layout_height="24dp"
+        android:layout_marginStart="6dp" android:padding="5dp" android:src="@drawable/ic_close"
+        android:tint="#6B7889" android:clickable="true" android:focusable="true"
+        android:background="?attr/selectableItemBackgroundBorderless" android:contentDescription="Tutup tab" />
+</LinearLayout>

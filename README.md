@@ -17,3 +17,8 @@ File manager ala Windows Explorer untuk tablet Android. Bisa drag & drop banyak 
 
 ## Tampilan
 Logo adaptive icon, tampilan detail ala Explorer (kolom Nama/Tanggal/Jenis/Ukuran, klik judul kolom untuk mengurutkan), ikon berwarna per jenis file, sidebar lokasi dengan penanda lokasi aktif.
+
+## Tab, salin/potong/tempel, mode pilih
+- Tombol **+** di bar tab membuka tab baru (sama dengan folder saat ini). Tekan lama lokasi di sidebar = buka di tab baru. Tombol x menutup tab.
+- Pilih file → **Salin** / **Potong** → pindah ke folder tujuan (di tab lain) → **Tempel**. Nama bentrok otomatis diberi " (2)".
+- Checkbox tersembunyi. Tekan lama sebuah item untuk masuk mode pilih; ketuk item lain untuk menambah/mengurangi. Tekan lama item yang sudah dipilih untuk menyeretnya ke aplikasi lain.
