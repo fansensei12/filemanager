@@ -11,12 +11,18 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.content.res.ColorStateList
+import android.os.StatFs
+import android.os.storage.StorageManager
+import android.text.format.Formatter
+import android.view.DragEvent
 import android.view.MotionEvent
 import android.view.View
 import android.webkit.MimeTypeMap
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -50,10 +56,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabContainer: LinearLayout
     private lateinit var sidebar: LinearLayout
     private lateinit var divider: View
+    private lateinit var placesBox: LinearLayout
+    private lateinit var storageBox: LinearLayout
+    private var volumes: List<Pair<String, File>> = listOf(Pair("Penyimpanan internal", root))
     private lateinit var btnShare: TextView
     private lateinit var btnDelete: TextView
     private val compact by lazy { resources.configuration.screenWidthDp < 600 }
     private val prefs by lazy { getSharedPreferences("ui", MODE_PRIVATE) }
+    private val arcRoot by lazy { File(cacheDir, "arc") }
+    private val archiveOf = mutableMapOf<String, File>()   // folder cache -> file arsip asli
     private lateinit var btnCopy: TextView
     private lateinit var btnCut: TextView
     private lateinit var btnPaste: TextView
@@ -82,6 +93,13 @@ class MainActivity : AppCompatActivity() {
         btnExtract = findViewById(R.id.btnExtract)
         btnRename = findViewById(R.id.btnRename)
         btnNone = findViewById(R.id.btnNone)
+
+        // Bersihkan cache arsip yang lebih dari 24 jam
+        Thread {
+            arcRoot.listFiles()?.forEach {
+                if (System.currentTimeMillis() - it.lastModified() > 24L * 3600 * 1000) it.deleteRecursively()
+            }
+        }.start()
 
         tabs.add(Tab(root))
         renderTabs()
@@ -114,6 +132,8 @@ class MainActivity : AppCompatActivity() {
 
         sidebar = findViewById(R.id.sidebar)
         divider = findViewById(R.id.divider)
+        placesBox = findViewById(R.id.placesBox)
+        storageBox = findViewById(R.id.storageBox)
         val places = listOf(Triple("Penyimpanan internal", root, R.drawable.ic_storage)) + listOf(
             Triple("Download", File(root, "Download"), R.drawable.ic_download),
             Triple("DCIM", File(root, "DCIM"), R.drawable.ic_image),
@@ -123,13 +143,14 @@ class MainActivity : AppCompatActivity() {
             Triple("Movies", File(root, "Movies"), R.drawable.ic_video)
         )
         places.filter { it.second.exists() }.forEach { (label, dir, icon) ->
-            val v = layoutInflater.inflate(R.layout.item_place, sidebar, false)
+            val v = layoutInflater.inflate(R.layout.item_place, placesBox, false)
             v.findViewById<TextView>(R.id.placeLabel).text = label
             v.findViewById<ImageView>(R.id.placeIcon).setImageResource(icon)
             v.setOnClickListener { load(dir); if (compact) setSidebarVisible(false) }
             // Tekan lama lokasi = buka di tab baru
             v.setOnLongClickListener { openInNewTab(dir); true }
-            sidebar.addView(v)
+            attachDropTarget(v) { dir }
+            placesBox.addView(v)
             placeViews.add(Pair(v, dir))
         }
 
@@ -164,13 +185,14 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (adapter.selected.isNotEmpty()) adapter.clearSelection()
-                else if (current != root) goUp() else finish()
+                else if (!isTopLevel(current)) goUp() else finish()
             }
         })
     }
 
     override fun onResume() {
         super.onResume()
+        updateStorage()
         if (hasAccess()) { if (!loaded) load(current) }
         else {
             statusText.text = "Izin \"Akses semua file\" diperlukan"
@@ -201,6 +223,55 @@ class MainActivity : AppCompatActivity() {
         prefs.edit().putBoolean("sidebarVisible", show).apply()
     }
 
+    // ---------------- Info penyimpanan (panel kiri) ----------------
+
+    private fun isTopLevel(f: File) = volumes.any { it.second.path == f.path }
+
+    private fun storageVolumes(): List<Pair<String, File>> {
+        val list = mutableListOf(Pair("Penyimpanan internal", root))
+        if (Build.VERSION.SDK_INT >= 30) {
+            val sm = getSystemService(StorageManager::class.java)
+            for (v in sm.storageVolumes) {
+                val d = v.directory
+                if (d != null && !v.isPrimary && v.state == Environment.MEDIA_MOUNTED) {
+                    list.add(Pair(v.getDescription(this), d))
+                }
+            }
+        }
+        return list
+    }
+
+    /** Pair(total, tersedia) dalam byte, atau null jika gagal dibaca. */
+    private fun diskStats(dir: File): Pair<Long, Long>? = try {
+        val st = StatFs(dir.path)
+        Pair(st.blockCountLong * st.blockSizeLong, st.availableBlocksLong * st.blockSizeLong)
+    } catch (e: Exception) { null }
+
+    private fun updateStorage() {
+        volumes = storageVolumes()
+        storageBox.removeAllViews()
+        val best = volumes.filter { current.path == it.second.path || current.path.startsWith(it.second.path + "/") }
+            .maxByOrNull { it.second.path.length }
+        for (vol in volumes) {
+            val (label, dir) = vol
+            val (total, free) = diskStats(dir) ?: continue
+            val used = total - free
+            val frac = if (total > 0) used.toDouble() / total else 0.0
+            val v = layoutInflater.inflate(R.layout.item_storage, storageBox, false)
+            v.findViewById<TextView>(R.id.storageName).text = label
+            val bar = v.findViewById<ProgressBar>(R.id.storageBar)
+            bar.progress = (frac * 1000).toInt()
+            bar.progressTintList = ColorStateList.valueOf(
+                when { frac > 0.9 -> 0xFFE4572E.toInt(); frac > 0.75 -> 0xFFF5A800.toInt(); else -> 0xFF2F80ED.toInt() })
+            v.findViewById<TextView>(R.id.storageText).text =
+                Formatter.formatFileSize(this, used) + " terpakai dari " + Formatter.formatFileSize(this, total) +
+                    "\nTersedia " + Formatter.formatFileSize(this, free)
+            v.isActivated = (vol === best)
+            v.setOnClickListener { load(dir); if (compact) setSidebarVisible(false) }
+            storageBox.addView(v)
+        }
+    }
+
     // ---------------- Tab ----------------
 
     private fun renderTabs() {
@@ -208,12 +279,13 @@ class MainActivity : AppCompatActivity() {
         tabs.forEachIndexed { i, t ->
             val v = layoutInflater.inflate(R.layout.item_tab, tabContainer, false)
             v.findViewById<TextView>(R.id.tabTitle).text =
-                if (t.dir.path == root.path) "Penyimpanan internal" else t.dir.name
+                tabTitle(t.dir)
             val close = v.findViewById<View>(R.id.tabClose)
             close.visibility = if (tabs.size > 1) View.VISIBLE else View.GONE
             close.setOnClickListener { closeTab(i) }
             v.isActivated = (i == activeTab)
             v.setOnClickListener { switchTab(i) }
+            attachDropTarget(v) { tabs.getOrNull(i)?.dir ?: current }
             tabContainer.addView(v)
         }
         val add = layoutInflater.inflate(R.layout.item_tab_add, tabContainer, false)
@@ -263,10 +335,11 @@ class MainActivity : AppCompatActivity() {
         renderTabs()
         val list = (dir.listFiles()?.toList() ?: emptyList())
             .sortedWith(compareBy<File> { !it.isDirectory }.then(comparator()))
-        pathText.text = dir.path
+        pathText.text = displayPath(dir)
         emptyText.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
         adapter.submit(list)
         updateHeaders()
+        updateStorage()
         val best = placeViews.filter { current.path == it.second.path || current.path.startsWith(it.second.path + "/") }
             .maxByOrNull { it.second.path.length }
         placeViews.forEach { it.first.isActivated = (it === best) }
@@ -279,28 +352,36 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun goUp() {
-        if (current != root) current.parentFile?.let { load(it) }
+        val r = archiveRootOf(current)
+        if (r != null && r.path == current.path) {
+            // Dari isi arsip kembali ke folder tempat file arsip berada
+            load(archiveOf[r.path]?.parentFile ?: root); return
+        }
+        if (!isTopLevel(current)) current.parentFile?.let { load(it) }
     }
 
     private fun updateStatus(sel: Int) {
         val total = adapter.itemCount
         val mode = sel > 0
+        val ro = inCache(current)   // sedang melihat isi arsip (hanya-baca)
+        findViewById<View>(R.id.btnNewFolder).isEnabled = !ro
         selectionText.text = if (mode) "$sel dipilih" else ""
         btnCopy.isEnabled = mode
         btnShare.isEnabled = mode
-        btnDelete.isEnabled = mode
-        btnCut.isEnabled = mode
+        btnDelete.isEnabled = mode && !ro
+        btnCut.isEnabled = mode && !ro
         btnNone.isEnabled = mode
-        btnPaste.isEnabled = clipFiles.isNotEmpty()
-        btnRename.isEnabled = sel == 1
-        btnExtract.isEnabled = adapter.selected.any { it.isFile && Archives.isArchive(it) }
+        btnPaste.isEnabled = clipFiles.isNotEmpty() && !ro
+        btnRename.isEnabled = sel == 1 && !ro
+        btnExtract.isEnabled = !ro && adapter.selected.any { it.isFile && Archives.isArchive(it) }
         // Header "Nama" ikut bergeser saat checkbox muncul/hilang
         headers[0].setPaddingRelative(dp(if (mode) 88 else 48), 0, 0, 0)
         val clip = if (clipFiles.isNotEmpty())
             "  \u2022  Clipboard: ${clipFiles.size} item (${if (clipCut) "potong" else "salin"})" else ""
         statusText.text = if (mode)
-            "$sel dari $total item dipilih  \u2022  tekan lama item terpilih untuk menyeret ke aplikasi lain$clip"
+            "$sel dari $total item dipilih  \u2022  tekan lama item terpilih untuk menyeret (ke tab atau aplikasi lain)$clip"
         else "$total item  \u2022  tekan lama file/folder untuk memilih$clip"
+        if (ro) statusText.text = "Isi arsip (hanya-baca)  •  pilih file lalu Salin, atau seret ke tab lain"
     }
 
     // ---------------- Salin / Potong / Tempel ----------------
@@ -327,9 +408,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun pasteHere() {
         if (clipFiles.isEmpty()) return
-        val files = clipFiles
+        if (inCache(current)) { toast("Isi arsip hanya-baca, tidak bisa ditempel di sini"); return }
         val cut = clipCut
-        val dest = current
+        transfer(clipFiles, current, cut) { if (cut) clipFiles = emptyList() }
+    }
+
+    /** Salin/pindahkan [files] ke folder [dest] di thread latar belakang. */
+    private fun transfer(files: List<File>, dest: File, cut: Boolean, onDone: () -> Unit = {}) {
         val dlg = AlertDialog.Builder(this).setTitle(if (cut) "Memindahkan..." else "Menyalin...")
             .setMessage("Mohon tunggu").setCancelable(false).show()
         Thread {
@@ -352,10 +437,91 @@ class MainActivity : AppCompatActivity() {
             }
             runOnUiThread {
                 dlg.dismiss()
-                if (cut) clipFiles = emptyList()
+                onDone()
                 load(current)
-                toast(if (errors.isEmpty()) "Selesai: $n item ${if (cut) "dipindahkan" else "ditempel"}"
+                toast(if (errors.isEmpty()) "Selesai: $n item ${if (cut) "dipindahkan" else "disalin"}"
                       else "Selesai ($n item). Gagal: " + errors.joinToString("; "))
+            }
+        }.start()
+    }
+
+    // ---------------- Drag & drop ke tab / lokasi ----------------
+
+    private fun attachDropTarget(v: View, destProvider: () -> File) {
+        v.setOnDragListener { view, e ->
+            when (e.action) {
+                // Hanya terima drag dari dalam aplikasi ini (localState berisi daftar file)
+                DragEvent.ACTION_DRAG_STARTED -> e.localState is List<*>
+                DragEvent.ACTION_DRAG_ENTERED -> { view.alpha = 0.55f; true }
+                DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> { view.alpha = 1f; true }
+                DragEvent.ACTION_DROP -> {
+                    view.alpha = 1f
+                    val files = (e.localState as? List<*>)?.filterIsInstance<File>() ?: emptyList()
+                    if (files.isNotEmpty()) dropFiles(files, destProvider())
+                    true
+                }
+                else -> true
+            }
+        }
+    }
+
+    private fun dropFiles(files: List<File>, dest: File) {
+        if (inCache(dest)) { toast("Isi arsip hanya-baca, tidak bisa menaruh file di sini"); return }
+        // File dari dalam arsip hanya bisa disalin
+        if (files.any { inCache(it) }) { transfer(files, dest, false); return }
+        AlertDialog.Builder(this).setTitle("${files.size} item ke \"${tabTitle(dest)}\"")
+            .setItems(arrayOf("Salin ke sini", "Pindahkan ke sini")) { _, which -> transfer(files, dest, which == 1) }
+            .setNegativeButton("Batal", null).show()
+    }
+
+    // ---------------- Buka arsip tanpa ekstrak manual ----------------
+
+    private fun inCache(f: File) = f.path.startsWith(arcRoot.path + File.separator)
+
+    private fun archiveRootOf(dir: File): File? {
+        var d: File? = dir
+        while (d != null) {
+            if (archiveOf.containsKey(d.path)) return d
+            d = d.parentFile
+        }
+        return null
+    }
+
+    private fun displayPath(dir: File): String {
+        val r = archiveRootOf(dir) ?: return dir.path
+        val arc = archiveOf[r.path] ?: return dir.path
+        return displayPath(arc) + dir.path.removePrefix(r.path)
+    }
+
+    private fun tabTitle(dir: File): String {
+        if (dir.path == root.path) return "Penyimpanan internal"
+        archiveOf[dir.path]?.let { return it.name }
+        return dir.name
+    }
+
+    /** Isi arsip diekstrak otomatis ke cache sementara lalu ditampilkan seperti folder (hanya-baca). */
+    private fun openArchive(f: File) {
+        val key = Integer.toHexString("${f.path}|${f.lastModified()}|${f.length()}".hashCode())
+        val dir = File(arcRoot, key)
+        val done = File(arcRoot, "$key.done")
+        archiveOf[dir.path] = f
+        if (done.exists() && dir.exists()) { load(dir); return }
+        val dlg = AlertDialog.Builder(this).setTitle("Membuka ${f.name}...")
+            .setMessage("Mohon tunggu").setCancelable(false).show()
+        Thread {
+            var err: String? = null
+            try {
+                arcRoot.mkdirs()
+                dir.deleteRecursively()
+                Archives.extract(f, dir)
+                done.createNewFile()
+            } catch (e: Throwable) {
+                err = e.message ?: e.javaClass.simpleName
+                dir.deleteRecursively()
+            }
+            runOnUiThread {
+                dlg.dismiss()
+                if (err == null) load(dir) else toast("Gagal membuka arsip: $err")
             }
         }.start()
     }
@@ -466,6 +632,7 @@ class MainActivity : AppCompatActivity() {
     private fun openItem(f: File) {
         if (f.isDirectory) { load(f); return }
         if (f.extension.equals("apk", ignoreCase = true)) { installApk(f); return }
+        if (Archives.isArchive(f)) { openArchive(f); return }
         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
         try {
             startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeOf(f))
@@ -487,7 +654,7 @@ class MainActivity : AppCompatActivity() {
         val clip = ClipData(ClipDescription("files", arrayOf(mimeOf(files[0]))), ClipData.Item(uris[0]))
         for (i in 1 until uris.size) clip.addItem(contentResolver, ClipData.Item(uris[i]))
         val flags = View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ
-        view.startDragAndDrop(clip, View.DragShadowBuilder(view), null, flags)
+        view.startDragAndDrop(clip, View.DragShadowBuilder(view), items, flags)
         Toast.makeText(this, "Menyeret ${files.size} file", Toast.LENGTH_SHORT).show()
     }
 

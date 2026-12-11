@@ -99,11 +99,24 @@
         android:layout_weight="1" android:orientation="horizontal">
 
         <LinearLayout android:id="@+id/sidebar" android:layout_width="220dp" android:layout_height="match_parent"
-            android:orientation="vertical" android:background="#FFFFFF" android:paddingTop="12dp">
+            android:orientation="vertical" android:background="#FFFFFF">
+            <ScrollView android:layout_width="match_parent" android:layout_height="0dp"
+                android:layout_weight="1" android:scrollbars="none">
+                <LinearLayout android:id="@+id/placesBox" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:orientation="vertical" android:paddingTop="12dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:layout_marginStart="20dp" android:layout_marginBottom="6dp"
+                        android:text="LOKASI" android:textSize="11sp" android:textStyle="bold"
+                        android:textColor="#8A96A6" android:letterSpacing="0.1" />
+                </LinearLayout>
+            </ScrollView>
+            <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#E3E8EF" />
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:layout_marginStart="20dp" android:layout_marginBottom="6dp"
-                android:text="LOKASI" android:textSize="11sp" android:textStyle="bold"
+                android:layout_marginStart="20dp" android:layout_marginTop="12dp" android:layout_marginBottom="4dp"
+                android:text="PENYIMPANAN" android:textSize="11sp" android:textStyle="bold"
                 android:textColor="#8A96A6" android:letterSpacing="0.1" />
+            <LinearLayout android:id="@+id/storageBox" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical" android:paddingBottom="8dp" />
         </LinearLayout>
 
         <!-- Garis pembatas: geser untuk mengubah lebar panel kiri -->

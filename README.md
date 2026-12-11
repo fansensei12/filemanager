@@ -32,3 +32,10 @@ Logo adaptive icon, tampilan detail ala Explorer (kolom Nama/Tanggal/Jenis/Ukura
 - **Folder baru**: membuat folder di lokasi tab aktif.
 - **Hapus**: menghapus item terpilih (dengan konfirmasi, permanen).
 - **APK**: ketuk file .apk untuk memasangnya. Saat pertama kali, izinkan "Pasang aplikasi tidak dikenal" untuk TabFiles di pengaturan. (File APK juga masih bisa diekstrak lewat tombol Ekstrak.)
+
+## Drag ke tab & buka arsip
+- **Drag ke tab**: pilih file/folder → tekan lama item terpilih → seret ke judul tab (atau ke lokasi di sidebar) → pilih "Salin ke sini" / "Pindahkan ke sini". Folder ikut utuh. Bekerja antar tab dalam aplikasi; drag ke aplikasi lain tetap bisa.
+- **Buka arsip**: ketuk zip/rar/7z/tar/gz/bz2 untuk melihat isinya seperti folder. Isi diekstrak otomatis ke cache sementara (hanya-baca, dibersihkan setelah 24 jam). Salin/seret file keluar untuk mengambilnya. Tombol Ekstrak tetap ada untuk ekstrak permanen.
+
+## Info penyimpanan
+Panel kiri menampilkan kartu penyimpanan (terpakai / total / tersedia + bar warna: biru, kuning >75%, merah >90%) untuk penyimpanan internal dan kartu SD/USB (Android 11+). Ketuk kartu untuk membuka lokasinya. Diperbarui setiap berpindah folder.
