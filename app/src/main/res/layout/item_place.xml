@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="44dp"
+    android:layout_marginStart="8dp" android:layout_marginEnd="8dp" android:layout_marginTop="2dp"
+    android:orientation="horizontal" android:gravity="center_vertical"
+    android:paddingStart="12dp" android:paddingEnd="8dp"
+    android:background="@drawable/bg_place" android:clickable="true" android:focusable="true">
+    <ImageView android:id="@+id/placeIcon" android:layout_width="20dp" android:layout_height="20dp"
+        android:tint="#44546A" />
+    <TextView android:id="@+id/placeLabel" android:layout_width="0dp" android:layout_weight="1"
+        android:layout_height="wrap_content" android:layout_marginStart="14dp"
+        android:textSize="14sp" android:textColor="#1B2430" android:singleLine="true" />
+</LinearLayout>

@@ -1,0 +1,98 @@
+package com.tabfiles
+
+import android.content.res.ColorStateList
+import android.text.format.Formatter
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.CheckBox
+import android.widget.ImageView
+import android.widget.TextView
+import androidx.recyclerview.widget.RecyclerView
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class FileAdapter(
+    private val onOpen: (File) -> Unit,
+    private val onSelectionChanged: (Int) -> Unit,
+    private val onDrag: (View, List<File>) -> Unit
+) : RecyclerView.Adapter<FileAdapter.VH>() {
+
+    private var items: List<File> = emptyList()
+    val selected = linkedSetOf<File>()
+    private val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+
+    private class Kind(val label: String, val icon: Int, val fg: Int, val bg: Int)
+
+    private val imageExt = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "svg")
+    private val videoExt = setOf("mp4", "mkv", "avi", "mov", "webm", "3gp", "flv")
+    private val audioExt = setOf("mp3", "wav", "ogg", "m4a", "flac", "aac", "opus")
+
+    private fun kindOf(f: File): Kind {
+        if (f.isDirectory) return Kind("Folder", R.drawable.ic_folder, 0xFFF5A800.toInt(), 0xFFFFF4D6.toInt())
+        val e = f.extension.lowercase()
+        val label = if (e.isEmpty()) "Berkas" else "Berkas " + e.uppercase()
+        return when {
+            e in imageExt -> Kind(label, R.drawable.ic_image, 0xFF2E9E5B.toInt(), 0xFFE3F5EA.toInt())
+            e in videoExt -> Kind(label, R.drawable.ic_video, 0xFFE4572E.toInt(), 0xFFFDE8E2.toInt())
+            e in audioExt -> Kind(label, R.drawable.ic_audio, 0xFF8E44AD.toInt(), 0xFFF1E5F7.toInt())
+            Archives.isArchive(f) -> Kind(label, R.drawable.ic_archive, 0xFF8D6E63.toInt(), 0xFFF0E8E4.toInt())
+            e == "apk" -> Kind(label, R.drawable.ic_file, 0xFF2E7D32.toInt(), 0xFFE3F1E4.toInt())
+            e == "pdf" -> Kind(label, R.drawable.ic_file, 0xFFD32F2F.toInt(), 0xFFFDE7E7.toInt())
+            else -> Kind(label, R.drawable.ic_file, 0xFF546E7A.toInt(), 0xFFE8EDF1.toInt())
+        }
+    }
+
+    class VH(v: View) : RecyclerView.ViewHolder(v) {
+        val check: CheckBox = v.findViewById(R.id.check)
+        val icon: ImageView = v.findViewById(R.id.icon)
+        val name: TextView = v.findViewById(R.id.name)
+        val date: TextView = v.findViewById(R.id.date)
+        val type: TextView = v.findViewById(R.id.type)
+        val size: TextView = v.findViewById(R.id.size)
+    }
+
+    fun submit(list: List<File>) {
+        items = list; selected.clear(); notifyDataSetChanged(); onSelectionChanged(0)
+    }
+
+    fun selectAll() { selected.addAll(items); notifyDataSetChanged(); onSelectionChanged(selected.size) }
+    fun clearSelection() { selected.clear(); notifyDataSetChanged(); onSelectionChanged(0) }
+
+    private fun toggle(f: File) {
+        if (!selected.remove(f)) selected.add(f)
+        notifyItemChanged(items.indexOf(f))
+        onSelectionChanged(selected.size)
+    }
+
+    override fun onCreateViewHolder(p: ViewGroup, t: Int) =
+        VH(LayoutInflater.from(p.context).inflate(R.layout.item_file, p, false))
+
+    override fun getItemCount() = items.size
+
+    override fun onBindViewHolder(h: VH, pos: Int) {
+        val f = items[pos]
+        val k = kindOf(f)
+        val isSel = f in selected
+        h.name.text = f.name
+        h.icon.setImageResource(k.icon)
+        h.icon.setColorFilter(k.fg)
+        h.icon.backgroundTintList = ColorStateList.valueOf(k.bg)
+        h.date.text = fmt.format(Date(f.lastModified()))
+        h.type.text = k.label
+        h.size.text = if (f.isDirectory) "" else Formatter.formatShortFileSize(h.itemView.context, f.length())
+        h.check.setOnCheckedChangeListener(null)
+        h.check.isChecked = isSel
+        h.check.setOnClickListener { toggle(f) }
+        h.itemView.isActivated = isSel
+        h.itemView.setOnClickListener { if (selected.isNotEmpty()) toggle(f) else onOpen(f) }
+        h.itemView.setOnLongClickListener {
+            // Tekan lama = mulai drag. Item yang belum dipilih otomatis ikut dipilih.
+            if (f !in selected) { selected.add(f); notifyItemChanged(items.indexOf(f)); onSelectionChanged(selected.size) }
+            onDrag(h.itemView, selected.toList())
+            true
+        }
+    }
+}
