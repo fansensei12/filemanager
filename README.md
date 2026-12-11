@@ -22,3 +22,8 @@ Logo adaptive icon, tampilan detail ala Explorer (kolom Nama/Tanggal/Jenis/Ukura
 - Tombol **+** di bar tab membuka tab baru (sama dengan folder saat ini). Tekan lama lokasi di sidebar = buka di tab baru. Tombol x menutup tab.
 - Pilih file → **Salin** / **Potong** → pindah ke folder tujuan (di tab lain) → **Tempel**. Nama bentrok otomatis diberi " (2)".
 - Checkbox tersembunyi. Tekan lama sebuah item untuk masuk mode pilih; ketuk item lain untuk menambah/mengurangi. Tekan lama item yang sudah dipilih untuk menyeretnya ke aplikasi lain.
+
+## Bagikan & tampilan HP
+- **Bagikan**: pilih file/folder → tombol Bagikan → pilih aplikasi (WhatsApp, Gmail, dll.). Folder dibagikan sebagai semua file di dalamnya (maks. 500).
+- **Panel kiri**: tombol menu (☰) di bar atas untuk tampil/sembunyi; geser garis pembatas untuk mengubah lebar. Pengaturan tersimpan.
+- **Layar HP** (lebar < 600dp, termasuk split-screen sempit): panel kiri tersembunyi secara default, kolom tanggal/jenis diganti baris tanggal di bawah nama.

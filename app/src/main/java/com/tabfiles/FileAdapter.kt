@@ -17,7 +17,8 @@ import java.util.Locale
 class FileAdapter(
     private val onOpen: (File) -> Unit,
     private val onSelectionChanged: (Int) -> Unit,
-    private val onDrag: (View, List<File>) -> Unit
+    private val onDrag: (View, List<File>) -> Unit,
+    private val compact: Boolean = false
 ) : RecyclerView.Adapter<FileAdapter.VH>() {
 
     private var items: List<File> = emptyList()
@@ -52,6 +53,7 @@ class FileAdapter(
         val date: TextView = v.findViewById(R.id.date)
         val type: TextView = v.findViewById(R.id.type)
         val size: TextView = v.findViewById(R.id.size)
+        val sub: TextView = v.findViewById(R.id.sub)
     }
 
     fun submit(list: List<File>) {
@@ -84,6 +86,11 @@ class FileAdapter(
         h.icon.backgroundTintList = ColorStateList.valueOf(k.bg)
         h.date.text = fmt.format(Date(f.lastModified()))
         h.type.text = k.label
+        // Layar HP: kolom tanggal/jenis disembunyikan, tanggal tampil di bawah nama
+        h.date.visibility = if (compact) View.GONE else View.VISIBLE
+        h.type.visibility = if (compact) View.GONE else View.VISIBLE
+        h.sub.visibility = if (compact) View.VISIBLE else View.GONE
+        h.sub.text = h.date.text
         h.size.text = if (f.isDirectory) "" else Formatter.formatShortFileSize(h.itemView.context, f.length())
         h.check.visibility = if (selected.isNotEmpty()) View.VISIBLE else View.GONE
         h.check.setOnCheckedChangeListener(null)

@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.view.MotionEvent
 import android.view.View
 import android.webkit.MimeTypeMap
 import android.widget.EditText
@@ -47,6 +48,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var selectionText: TextView
     private lateinit var emptyText: TextView
     private lateinit var tabContainer: LinearLayout
+    private lateinit var sidebar: LinearLayout
+    private lateinit var divider: View
+    private lateinit var btnShare: TextView
+    private val compact by lazy { resources.configuration.screenWidthDp < 600 }
+    private val prefs by lazy { getSharedPreferences("ui", MODE_PRIVATE) }
     private lateinit var btnCopy: TextView
     private lateinit var btnCut: TextView
     private lateinit var btnPaste: TextView
@@ -70,6 +76,7 @@ class MainActivity : AppCompatActivity() {
         btnCopy = findViewById(R.id.btnCopy)
         btnCut = findViewById(R.id.btnCut)
         btnPaste = findViewById(R.id.btnPaste)
+        btnShare = findViewById(R.id.btnShare)
         btnExtract = findViewById(R.id.btnExtract)
         btnRename = findViewById(R.id.btnRename)
         btnNone = findViewById(R.id.btnNone)
@@ -85,7 +92,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        adapter = FileAdapter(::openItem, ::updateStatus, ::startDrag)
+        adapter = FileAdapter(::openItem, ::updateStatus, ::startDrag, compact)
         findViewById<RecyclerView>(R.id.list).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = this@MainActivity.adapter
@@ -97,10 +104,12 @@ class MainActivity : AppCompatActivity() {
         btnCopy.setOnClickListener { copySelected(false) }
         btnCut.setOnClickListener { copySelected(true) }
         btnPaste.setOnClickListener { pasteHere() }
+        btnShare.setOnClickListener { shareSelected() }
         btnExtract.setOnClickListener { extractSelected() }
         btnRename.setOnClickListener { renameSelected() }
 
-        val sidebar = findViewById<LinearLayout>(R.id.sidebar)
+        sidebar = findViewById(R.id.sidebar)
+        divider = findViewById(R.id.divider)
         val places = listOf(Triple("Penyimpanan internal", root, R.drawable.ic_storage)) + listOf(
             Triple("Download", File(root, "Download"), R.drawable.ic_download),
             Triple("DCIM", File(root, "DCIM"), R.drawable.ic_image),
@@ -113,11 +122,38 @@ class MainActivity : AppCompatActivity() {
             val v = layoutInflater.inflate(R.layout.item_place, sidebar, false)
             v.findViewById<TextView>(R.id.placeLabel).text = label
             v.findViewById<ImageView>(R.id.placeIcon).setImageResource(icon)
-            v.setOnClickListener { load(dir) }
+            v.setOnClickListener { load(dir); if (compact) setSidebarVisible(false) }
             // Tekan lama lokasi = buka di tab baru
             v.setOnLongClickListener { openInNewTab(dir); true }
             sidebar.addView(v)
             placeViews.add(Pair(v, dir))
+        }
+
+        // Layar HP: kolom tanggal & jenis disembunyikan di header
+        if (compact) { headers[1].visibility = View.GONE; headers[2].visibility = View.GONE }
+
+        // Panel kiri: lebar tersimpan, bisa disembunyikan, garis pembatas bisa digeser
+        val defW = dp(if (compact) 150 else 220)
+        sidebar.layoutParams.width = prefs.getInt("sidebarW", defW).coerceAtLeast(dp(100))
+        setSidebarVisible(prefs.getBoolean("sidebarVisible", !compact))
+        findViewById<View>(R.id.btnMenu).setOnClickListener { setSidebarVisible(sidebar.visibility != View.VISIBLE) }
+        divider.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { v.parent.requestDisallowInterceptTouchEvent(true); true }
+                MotionEvent.ACTION_MOVE -> {
+                    val loc = IntArray(2)
+                    sidebar.getLocationOnScreen(loc)
+                    val maxW = maxOf(dp(100), (findViewById<View>(R.id.body).width * 0.7f).toInt())
+                    sidebar.layoutParams.width = (e.rawX - loc[0]).toInt().coerceIn(dp(100), maxW)
+                    sidebar.requestLayout()
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    prefs.edit().putInt("sidebarW", sidebar.layoutParams.width).apply()
+                    true
+                }
+                else -> true
+            }
         }
 
         updateHeaders()
@@ -153,6 +189,12 @@ class MainActivity : AppCompatActivity() {
     override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) {
         super.onRequestPermissionsResult(c, p, r)
         if (hasAccess()) load(current)
+    }
+
+    private fun setSidebarVisible(show: Boolean) {
+        sidebar.visibility = if (show) View.VISIBLE else View.GONE
+        divider.visibility = if (show) View.VISIBLE else View.GONE
+        prefs.edit().putBoolean("sidebarVisible", show).apply()
     }
 
     // ---------------- Tab ----------------
@@ -241,6 +283,7 @@ class MainActivity : AppCompatActivity() {
         val mode = sel > 0
         selectionText.text = if (mode) "$sel dipilih" else ""
         btnCopy.isEnabled = mode
+        btnShare.isEnabled = mode
         btnCut.isEnabled = mode
         btnNone.isEnabled = mode
         btnPaste.isEnabled = clipFiles.isNotEmpty()
@@ -310,6 +353,42 @@ class MainActivity : AppCompatActivity() {
                       else "Selesai ($n item). Gagal: " + errors.joinToString("; "))
             }
         }.start()
+    }
+
+    // ---------------- Bagikan ----------------
+
+    private fun commonMime(files: List<File>): String {
+        val m = files.map { mimeOf(it) }.distinct()
+        if (m.size == 1) return m[0]
+        val top = m.map { it.substringBefore('/') }.distinct()
+        return if (top.size == 1) top[0] + "/*" else "*/*"
+    }
+
+    /** Folder diperluas menjadi semua file di dalamnya (maks. 500). */
+    private fun expandFiles(items: List<File>): List<File> =
+        items.flatMap { if (it.isDirectory) it.walkTopDown().filter { f -> f.isFile }.toList() else listOf(it) }
+            .distinct().take(500)
+
+    private fun shareSelected() {
+        val files = expandFiles(adapter.selected.toList())
+        if (files.isEmpty()) { toast("Tidak ada file untuk dibagikan"); return }
+        val uris = ArrayList<Uri>(files.map { FileProvider.getUriForFile(this, "$packageName.fileprovider", it) })
+        val intent = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).apply { type = mimeOf(files[0]); putExtra(Intent.EXTRA_STREAM, uris[0]) }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = commonMime(files); putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            }
+        }
+        val clip = ClipData.newRawUri(null, uris[0])
+        for (i in 1 until uris.size) clip.addItem(ClipData.Item(uris[i]))
+        intent.clipData = clip
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            startActivity(Intent.createChooser(intent, "Bagikan ${files.size} file ke"))
+        } catch (e: ActivityNotFoundException) {
+            toast("Tidak ada aplikasi untuk membagikan file")
+        }
     }
 
     private fun mimeOf(f: File) = MimeTypeMap.getSingleton()

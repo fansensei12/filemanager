@@ -6,8 +6,12 @@
     <!-- App bar -->
     <LinearLayout android:layout_width="match_parent" android:layout_height="56dp"
         android:orientation="horizontal" android:gravity="center_vertical"
-        android:background="#1F3A5F" android:elevation="4dp" android:paddingStart="16dp" android:paddingEnd="8dp">
-        <ImageView android:layout_width="28dp" android:layout_height="28dp"
+        android:background="#1F3A5F" android:elevation="4dp" android:paddingStart="8dp" android:paddingEnd="8dp">
+        <ImageButton android:id="@+id/btnMenu" android:layout_width="44dp" android:layout_height="44dp"
+            android:src="@drawable/ic_menu" android:tint="#FFFFFF" android:padding="12dp"
+            android:contentDescription="Tampil/sembunyikan panel kiri" android:scaleType="fitCenter"
+            android:background="?attr/selectableItemBackgroundBorderless" />
+        <ImageView android:layout_width="28dp" android:layout_height="28dp" android:layout_marginStart="8dp"
             android:src="@drawable/ic_folder" android:tint="#FFC933" />
         <TextView android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
             android:layout_marginStart="12dp" android:text="TabFiles"
@@ -62,6 +66,9 @@
                 <TextView android:id="@+id/btnPaste" style="@style/Chip"
                     android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp"
                     android:text="Tempel" android:drawableStart="@drawable/ic_paste" />
+                <TextView android:id="@+id/btnShare" style="@style/Chip"
+                    android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp"
+                    android:text="Bagikan" android:drawableStart="@drawable/ic_share" />
                 <TextView android:id="@+id/btnExtract" style="@style/Chip"
                     android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp"
                     android:text="Ekstrak" android:drawableStart="@drawable/ic_unarchive" />
@@ -82,7 +89,7 @@
     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#E3E8EF" />
 
     <!-- Isi -->
-    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp"
+    <LinearLayout android:id="@+id/body" android:layout_width="match_parent" android:layout_height="0dp"
         android:layout_weight="1" android:orientation="horizontal">
 
         <LinearLayout android:id="@+id/sidebar" android:layout_width="220dp" android:layout_height="match_parent"
@@ -92,7 +99,15 @@
                 android:text="LOKASI" android:textSize="11sp" android:textStyle="bold"
                 android:textColor="#8A96A6" android:letterSpacing="0.1" />
         </LinearLayout>
-        <View android:layout_width="1dp" android:layout_height="match_parent" android:background="#E3E8EF" />
+
+        <!-- Garis pembatas: geser untuk mengubah lebar panel kiri -->
+        <FrameLayout android:id="@+id/divider" android:layout_width="16dp" android:layout_height="match_parent"
+            android:background="#FFFFFF" android:clickable="true" android:focusable="true">
+            <View android:layout_width="1dp" android:layout_height="match_parent"
+                android:layout_gravity="center_horizontal" android:background="#E3E8EF" />
+            <View android:layout_width="4dp" android:layout_height="40dp"
+                android:layout_gravity="center" android:background="@drawable/bg_grip" />
+        </FrameLayout>
 
         <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent"
             android:orientation="vertical" android:background="#FFFFFF">
@@ -119,6 +134,7 @@
     <!-- Status -->
     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#E3E8EF" />
     <TextView android:id="@+id/statusText" android:layout_width="match_parent" android:layout_height="34dp"
-        android:gravity="center_vertical" android:paddingStart="16dp" android:background="#FFFFFF"
+        android:gravity="center_vertical" android:paddingStart="16dp" android:paddingEnd="16dp"
+        android:background="#FFFFFF" android:singleLine="true" android:ellipsize="end"
         android:textSize="12sp" android:textColor="#5F6B7A" />
 </LinearLayout>
