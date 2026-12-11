@@ -1,4 +1,4 @@
-# TabFiles
+# TABFile by NOOR IRFAN
 File manager ala Windows Explorer untuk tablet Android. Bisa drag & drop banyak file + folder sekaligus ke aplikasi lain (browser, dll.) lewat split-screen / freeform window.
 
 ## Build APK debug via GitHub
@@ -39,3 +39,15 @@ Logo adaptive icon, tampilan detail ala Explorer (kolom Nama/Tanggal/Jenis/Ukura
 
 ## Info penyimpanan
 Panel kiri menampilkan kartu penyimpanan (terpakai / total / tersedia + bar warna: biru, kuning >75%, merah >90%) untuk penyimpanan internal dan kartu SD/USB (Android 11+). Ketuk kartu untuk membuka lokasinya. Diperbarui setiap berpindah folder.
+
+## Cari, urutkan, zip, teks baru, kategori
+- **Cari** (ikon kaca pembesar): cari nama file/folder di folder ini atau seluruh penyimpanan; hasil tampil sebagai daftar dengan folder asal.
+- **Urutkan** (ikon sort): nama, tanggal, jenis, ukuran (naik/turun). Klik judul kolom juga tetap bisa.
+- **Buat zip**: pilih item → Buat zip.
+- **Teks baru**: membuat .txt lalu membuka editor mirip Notepad. File teks (txt, md, json, xml, dll.) dibuka di editor bawaan.
+- **KATEGORI** di panel kiri: Dokumen, Gambar, Video, Audio, Arsip, APK — menampilkan semua file jenis itu dari penyimpanan internal.
+
+## Indeks kategori, file tersembunyi, tentang
+- **Indeks kategori (cache)**: semua kategori dibangun dari sekali pindai dan disimpan (memori + file cache), jadi membuka Dokumen/Gambar/dll. instan. Segar otomatis di latar belakang bila sudah >5 menit atau ada perubahan; tombol muat ulang memindai ulang. Kategori baru: **Terbaru** (7 hari terakhir) dan **Besar** (>100 MB).
+- **File tersembunyi**: ikon mata di bar path untuk menampilkan/menyembunyikan file berawalan titik. Tombol **Sembunyikan/Munculkan** menambah/menghapus titik di depan nama item terpilih.
+- **Tentang**: ketuk judul "TABFile" atau ikon info — TABFile by NOOR IRFAN.

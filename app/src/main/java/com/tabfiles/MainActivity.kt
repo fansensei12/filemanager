@@ -16,10 +16,15 @@ import android.os.StatFs
 import android.os.storage.StorageManager
 import android.text.format.Formatter
 import android.view.DragEvent
+import java.io.BufferedOutputStream
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import android.view.MotionEvent
 import android.view.View
 import android.webkit.MimeTypeMap
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -59,6 +64,37 @@ class MainActivity : AppCompatActivity() {
     private lateinit var placesBox: LinearLayout
     private lateinit var storageBox: LinearLayout
     private var volumes: List<Pair<String, File>> = listOf(Pair("Penyimpanan internal", root))
+    private var virtualTitle: String? = null          // non-null = sedang menampilkan daftar hasil/kategori
+    private var virtualFiles: List<File> = emptyList()
+    private var virtualCat = -1
+    private var needRefresh = false
+    private val categoryViews = mutableListOf<View>()
+    private lateinit var btnZip: TextView
+    private lateinit var btnHide: TextView
+    private var showHidden = false
+    private var scanning = false
+    private var catIndex: List<List<File>>? = null   // cache indeks kategori
+    private var indexTime = 0L
+    private var indexDirty = false
+    private var recentCutoff = 0L
+
+    private class Cat(val label: String, val icon: Int, val match: (File) -> Boolean)
+    private val docExt = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "odt", "ods", "odp", "csv", "md")
+    private val imgExt = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "svg")
+    private val vidExt = setOf("mp4", "mkv", "avi", "mov", "webm", "3gp", "flv")
+    private val audExt = setOf("mp3", "wav", "ogg", "m4a", "flac", "aac", "opus")
+    private val categories by lazy {
+        listOf(
+            Cat("Dokumen", R.drawable.ic_file) { it.extension.lowercase() in docExt },
+            Cat("Gambar", R.drawable.ic_image) { it.extension.lowercase() in imgExt },
+            Cat("Video", R.drawable.ic_video) { it.extension.lowercase() in vidExt },
+            Cat("Audio", R.drawable.ic_audio) { it.extension.lowercase() in audExt },
+            Cat("Arsip", R.drawable.ic_archive) { Archives.isArchive(it) && !it.extension.equals("apk", true) },
+            Cat("APK", R.drawable.ic_download) { it.extension.equals("apk", true) },
+            Cat("Terbaru", R.drawable.ic_history) { it.lastModified() > recentCutoff },
+            Cat("Besar", R.drawable.ic_storage) { it.length() > 100L * 1024 * 1024 }
+        )
+    }
     private lateinit var btnShare: TextView
     private lateinit var btnDelete: TextView
     private val compact by lazy { resources.configuration.screenWidthDp < 600 }
@@ -89,6 +125,8 @@ class MainActivity : AppCompatActivity() {
         btnCut = findViewById(R.id.btnCut)
         btnPaste = findViewById(R.id.btnPaste)
         btnShare = findViewById(R.id.btnShare)
+        btnZip = findViewById(R.id.btnZip)
+        btnHide = findViewById(R.id.btnHide)
         btnDelete = findViewById(R.id.btnDelete)
         btnExtract = findViewById(R.id.btnExtract)
         btnRename = findViewById(R.id.btnRename)
@@ -101,6 +139,9 @@ class MainActivity : AppCompatActivity() {
             }
         }.start()
 
+        showHidden = prefs.getBoolean("showHidden", false)
+        Thread { loadIndexFromDisk() }.start()
+
         tabs.add(Tab(root))
         renderTabs()
 
@@ -108,7 +149,7 @@ class MainActivity : AppCompatActivity() {
         headers.forEachIndexed { i, h ->
             h.setOnClickListener {
                 if (sortKey == i) asc = !asc else { sortKey = i; asc = true }
-                load(current)
+                resort()
             }
         }
 
@@ -118,7 +159,16 @@ class MainActivity : AppCompatActivity() {
             adapter = this@MainActivity.adapter
         }
         findViewById<View>(R.id.btnUp).setOnClickListener { goUp() }
-        findViewById<View>(R.id.btnRefresh).setOnClickListener { load(current) }
+        findViewById<View>(R.id.btnRefresh).setOnClickListener { refreshButton() }
+        findViewById<View>(R.id.btnSearch).setOnClickListener { searchDialog() }
+        findViewById<View>(R.id.btnSort).setOnClickListener { sortDialog() }
+        findViewById<View>(R.id.btnNewText).setOnClickListener { newTextFile() }
+        btnZip.setOnClickListener { zipSelected() }
+        btnHide.setOnClickListener { toggleHideSelected() }
+        findViewById<View>(R.id.btnHidden).setOnClickListener { toggleHidden() }
+        findViewById<View>(R.id.btnInfo).setOnClickListener { showAbout() }
+        findViewById<View>(R.id.titleBox).setOnClickListener { showAbout() }
+        updateHiddenIcon()
         findViewById<View>(R.id.btnAll).setOnClickListener { adapter.selectAll() }
         btnNone.setOnClickListener { adapter.clearSelection() }
         btnCopy.setOnClickListener { copySelected(false) }
@@ -154,6 +204,22 @@ class MainActivity : AppCompatActivity() {
             placeViews.add(Pair(v, dir))
         }
 
+        // Kategori file (dokumen, gambar, video, ...) di panel kiri
+        val catHeader = TextView(this).apply {
+            text = "KATEGORI"; textSize = 11f; setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(0xFF8A96A6.toInt()); letterSpacing = 0.1f
+            setPadding(dp(20), dp(14), 0, dp(6))
+        }
+        placesBox.addView(catHeader)
+        categories.forEachIndexed { i, c ->
+            val v = layoutInflater.inflate(R.layout.item_place, placesBox, false)
+            v.findViewById<TextView>(R.id.placeLabel).text = c.label
+            v.findViewById<ImageView>(R.id.placeIcon).setImageResource(c.icon)
+            v.setOnClickListener { openCategory(i); if (compact) setSidebarVisible(false) }
+            placesBox.addView(v)
+            categoryViews.add(v)
+        }
+
         // Layar HP: kolom tanggal & jenis disembunyikan di header
         if (compact) { headers[1].visibility = View.GONE; headers[2].visibility = View.GONE }
 
@@ -185,7 +251,7 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (adapter.selected.isNotEmpty()) adapter.clearSelection()
-                else if (!isTopLevel(current)) goUp() else finish()
+                else if (virtualTitle != null || !isTopLevel(current)) goUp() else finish()
             }
         })
     }
@@ -193,7 +259,10 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateStorage()
-        if (hasAccess()) { if (!loaded) load(current) }
+        if (hasAccess()) {
+            if (!loaded) load(current)
+            else if (needRefresh) { needRefresh = false; refreshAfterChange() }
+        }
         else {
             statusText.text = "Izin \"Akses semua file\" diperlukan"
             if (!asked) { asked = true; askAccess() }
@@ -221,6 +290,291 @@ class MainActivity : AppCompatActivity() {
         sidebar.visibility = if (show) View.VISIBLE else View.GONE
         divider.visibility = if (show) View.VISIBLE else View.GONE
         prefs.edit().putBoolean("sidebarVisible", show).apply()
+    }
+
+    // ---------------- Pencarian, kategori, urutan ----------------
+
+    private fun progress(title: String) = AlertDialog.Builder(this).setTitle(title)
+        .setMessage("Mohon tunggu").setCancelable(false).show()
+
+    private fun walkFiles(base: File, includeHidden: Boolean = showHidden): Sequence<File> = base.walkTopDown().onEnter { d ->
+        d.path == base.path || ((includeHidden || !d.name.startsWith(".")) &&
+            !(d.parentFile?.path == root.path && d.name == "Android"))
+    }
+
+    /** Tampilkan file dari banyak lokasi sebagai satu daftar (hasil cari / kategori). */
+    private fun showVirtual(base: String, files: List<File>, cat: Int = -1) {
+        virtualTitle = base; virtualFiles = files; virtualCat = cat
+        val list = files.filter { showHidden || !it.name.startsWith(".") }
+            .sortedWith(compareBy<File> { !it.isDirectory }.then(comparator()))
+        pathText.text = base + " (" + list.size + ")"
+        emptyText.text = "Tidak ada hasil"
+        emptyText.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+        adapter.showPath = true
+        adapter.submit(list)
+        updateHeaders()
+        placeViews.forEach { it.first.isActivated = false }
+        categoryViews.forEachIndexed { i, v -> v.isActivated = (i == cat) }
+    }
+
+    private fun resort() {
+        val t = virtualTitle
+        if (t != null) showVirtual(t, virtualFiles, virtualCat) else load(current)
+    }
+
+    private fun refreshAfterChange() {
+        indexDirty = true
+        val t = virtualTitle
+        if (t == null) load(current)
+        else { virtualFiles = virtualFiles.filter { it.exists() }; showVirtual(t, virtualFiles, virtualCat) }
+    }
+
+    private fun searchDialog() {
+        val input = EditText(this).apply { hint = "Nama file atau folder"; setSingleLine() }
+        AlertDialog.Builder(this).setTitle("Cari file").setView(input)
+            .setPositiveButton("Di folder ini") { _, _ -> runSearch(input.text.toString().trim(), current) }
+            .setNeutralButton("Seluruh penyimpanan") { _, _ -> runSearch(input.text.toString().trim(), root) }
+            .setNegativeButton("Batal", null).show()
+    }
+
+    private fun runSearch(q: String, base: File) {
+        if (q.isEmpty()) { toast("Ketik kata kunci pencarian"); return }
+        val dlg = progress("Mencari \"" + q + "\"...")
+        Thread {
+            val res = try {
+                walkFiles(base).filter { it.path != base.path && it.name.contains(q, ignoreCase = true) &&
+                    (showHidden || !it.name.startsWith(".")) }
+                    .take(5000).toList()
+            } catch (e: Throwable) { emptyList() }
+            runOnUiThread { dlg.dismiss(); showVirtual("Hasil: \"" + q + "\"", res) }
+        }.start()
+    }
+
+    private fun openCategory(i: Int) {
+        val c = categories[i]
+        if (c.label == "Terbaru") { sortKey = 1; asc = false }
+        if (c.label == "Besar") { sortKey = 3; asc = false }
+        val idx = catIndex
+        if (idx != null && i < idx.size) {
+            // Tampil instan dari cache, lalu segarkan di latar belakang jika sudah lama/ada perubahan
+            showVirtual(c.label, idx[i].filter { it.exists() }, i)
+            if (indexDirty || System.currentTimeMillis() - indexTime > 5 * 60 * 1000L) rescanIndex(i, true)
+        } else rescanIndex(i, false)
+    }
+
+    private fun rescanIndex(show: Int, silent: Boolean) {
+        if (scanning) { if (!silent) toast("Sedang memindai, coba lagi sebentar"); return }
+        scanning = true
+        val dlg = if (silent) null else progress("Memindai penyimpanan...")
+        Thread {
+            val res = try { buildIndex() } catch (e: Throwable) { null }
+            if (res != null) saveIndex(res)
+            runOnUiThread {
+                scanning = false
+                dlg?.dismiss()
+                if (res != null) {
+                    catIndex = res; indexTime = System.currentTimeMillis(); indexDirty = false
+                    val sameView = virtualTitle != null && virtualCat == show
+                    if (!silent || (sameView && adapter.selected.isEmpty())) {
+                        showVirtual(categories[show].label, res[show], show)
+                    }
+                }
+            }
+        }.start()
+    }
+
+    /** Satu kali pindai penyimpanan untuk semua kategori sekaligus. */
+    private fun buildIndex(): List<List<File>> {
+        recentCutoff = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
+        val cats = categories
+        val lists = cats.map { mutableListOf<File>() }
+        for (f in walkFiles(root, false)) {
+            if (!f.isFile) continue
+            for (i in cats.indices) {
+                val l = lists[i]
+                if (l.size < 20000 && cats[i].match(f)) l.add(f)
+            }
+        }
+        return lists.mapIndexed { i, l ->
+            when (cats[i].label) {
+                "Terbaru" -> l.sortedByDescending { it.lastModified() }.take(1000)
+                "Besar" -> l.sortedByDescending { it.length() }.take(500)
+                else -> l.take(5000)
+            }
+        }
+    }
+
+    private val indexFile by lazy { File(cacheDir, "index.txt") }
+
+    private fun saveIndex(idx: List<List<File>>) {
+        try {
+            indexFile.bufferedWriter().use { w ->
+                idx.forEachIndexed { i, l -> l.forEach { w.write("$i\t${it.path}\n") } }
+            }
+        } catch (e: Exception) { }
+    }
+
+    private fun loadIndexFromDisk() {
+        try {
+            if (!indexFile.exists()) return
+            val lists = categories.map { mutableListOf<File>() }
+            indexFile.forEachLine { line ->
+                val tab = line.indexOf('\t')
+                if (tab > 0) {
+                    val i = line.substring(0, tab).toIntOrNull()
+                    if (i != null && i in lists.indices) lists[i].add(File(line.substring(tab + 1)))
+                }
+            }
+            val t = indexFile.lastModified()
+            runOnUiThread { if (catIndex == null) { catIndex = lists; indexTime = t } }
+        } catch (e: Exception) { }
+    }
+
+    private fun refreshButton() {
+        if (virtualTitle != null && virtualCat >= 0) rescanIndex(virtualCat, false) else refreshAfterChange()
+    }
+
+    // ---------------- File tersembunyi ----------------
+
+    private fun updateHiddenIcon() {
+        val b = findViewById<ImageButton>(R.id.btnHidden)
+        b.setImageResource(if (showHidden) R.drawable.ic_visibility else R.drawable.ic_visibility_off)
+        b.imageTintList = ColorStateList.valueOf(if (showHidden) 0xFF2F80ED.toInt() else 0xFF1F3A5F.toInt())
+    }
+
+    private fun toggleHidden() {
+        showHidden = !showHidden
+        prefs.edit().putBoolean("showHidden", showHidden).apply()
+        updateHiddenIcon()
+        Toast.makeText(this, if (showHidden) "File tersembunyi ditampilkan" else "File tersembunyi disembunyikan",
+            Toast.LENGTH_SHORT).show()
+        resort()
+    }
+
+    /** Sembunyikan = tambah titik di depan nama (.nama). Munculkan = hapus titik tersebut. */
+    private fun toggleHideSelected() {
+        val items = adapter.selected.toList()
+        if (items.isEmpty()) return
+        val unhide = items.all { it.name.startsWith(".") }
+        var n = 0
+        var failed = 0
+        for (f in items) {
+            if (!unhide && f.name.startsWith(".")) continue
+            val newName = if (unhide) f.name.trimStart('.') else "." + f.name
+            if (newName.isEmpty()) continue
+            val t = File(f.parentFile, newName)
+            if (t.exists()) { failed++; continue }
+            if (f.renameTo(t)) { n++; virtualFiles = virtualFiles.map { if (it == f) t else it } } else failed++
+        }
+        refreshAfterChange()
+        var msg = "$n item " + (if (unhide) "dimunculkan" else "disembunyikan")
+        if (failed > 0) msg += ", $failed gagal"
+        if (!unhide && !showHidden) msg += ". Tekan ikon mata untuk melihatnya"
+        toast(msg)
+    }
+
+    // ---------------- Tentang ----------------
+
+    private fun showAbout() {
+        val ver = (try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { null }) ?: "1.0"
+        AlertDialog.Builder(this).setTitle("Tentang TABFile")
+            .setMessage("TABFile v$ver\n\nOleh NOOR IRFAN\n\n" +
+                "File manager bergaya Windows Explorer untuk tablet dan HP Android: multi-tab, " +
+                "drag & drop file dan folder ke aplikasi lain, buka arsip (zip, rar, 7z, tar) tanpa ekstrak manual, " +
+                "salin/potong/tempel, bagikan, buat zip, pencarian, kategori file, dan editor teks.\n\n" +
+                "\u00A9 2026 NOOR IRFAN")
+            .setPositiveButton("Tutup", null).show()
+    }
+
+    private fun sortDialog() {
+        val opts = listOf(
+            Triple("Nama (A-Z)", 0, true), Triple("Nama (Z-A)", 0, false),
+            Triple("Tanggal (terbaru)", 1, false), Triple("Tanggal (terlama)", 1, true),
+            Triple("Jenis (A-Z)", 2, true),
+            Triple("Ukuran (terbesar)", 3, false), Triple("Ukuran (terkecil)", 3, true)
+        )
+        val checked = opts.indexOfFirst { it.second == sortKey && it.third == asc }
+        AlertDialog.Builder(this).setTitle("Urutkan berdasarkan")
+            .setSingleChoiceItems(opts.map { it.first }.toTypedArray(), checked) { d, which ->
+                sortKey = opts[which].second; asc = opts[which].third
+                d.dismiss(); resort()
+            }.show()
+    }
+
+    // ---------------- Buat zip & file teks baru ----------------
+
+    private fun uniqueName(dir: File, name: String): File {
+        var t = File(dir, name)
+        if (!t.exists()) return t
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var i = 2
+        while (t.exists()) { t = File(dir, "$base ($i)$ext"); i++ }
+        return t
+    }
+
+    private fun zipSelected() {
+        val items = adapter.selected.toList()
+        if (items.isEmpty()) return
+        val first = items[0]
+        val def = (if (items.size == 1) (if (first.isFile) first.nameWithoutExtension else first.name) else "Arsip") + ".zip"
+        val input = EditText(this).apply { setText(def); setSingleLine(); setSelection(0, def.length - 4) }
+        AlertDialog.Builder(this).setTitle("Buat file zip").setView(input)
+            .setPositiveButton("Buat") { _, _ ->
+                var name = input.text.toString().trim()
+                if (name.isEmpty() || name.contains('/')) { toast("Nama tidak valid"); return@setPositiveButton }
+                if (!name.lowercase().endsWith(".zip")) name += ".zip"
+                val out = uniqueName(current, name)
+                val dlg = progress("Membuat " + out.name + "...")
+                Thread {
+                    var n = 0
+                    var err: String? = null
+                    try {
+                        ZipOutputStream(BufferedOutputStream(FileOutputStream(out))).use { z ->
+                            for (item in items) {
+                                val base = item.parentFile ?: continue
+                                for (f in item.walkTopDown()) {
+                                    if (f.path == out.path) continue
+                                    val rel = f.relativeTo(base).path
+                                    if (f.isDirectory) { z.putNextEntry(ZipEntry("$rel/")); z.closeEntry() }
+                                    else { z.putNextEntry(ZipEntry(rel)); f.inputStream().use { it.copyTo(z) }; z.closeEntry(); n++ }
+                                }
+                            }
+                        }
+                    } catch (e: Throwable) { err = e.message ?: e.javaClass.simpleName; out.delete() }
+                    runOnUiThread {
+                        dlg.dismiss(); indexDirty = true; load(current)
+                        toast(if (err == null) "Zip dibuat: " + out.name + " ($n file)" else "Gagal membuat zip: $err")
+                    }
+                }.start()
+            }
+            .setNegativeButton("Batal", null).show()
+    }
+
+    private val textExt = setOf("txt", "md", "log", "json", "xml", "csv", "tsv", "html", "htm", "css", "js", "kt",
+        "java", "py", "sh", "ini", "conf", "yml", "yaml", "properties", "gradle", "c", "cpp", "h", "sql")
+
+    private fun isTextFile(f: File) = f.extension.lowercase() in textExt && f.length() <= 2L * 1024 * 1024
+
+    private fun openEditor(f: File) {
+        needRefresh = true
+        startActivity(Intent(this, EditorActivity::class.java)
+            .putExtra("path", f.path).putExtra("readonly", inCache(f)))
+    }
+
+    private fun newTextFile() {
+        val input = EditText(this).apply { setText("Dokumen baru.txt"); setSingleLine(); setSelection(0, 12) }
+        AlertDialog.Builder(this).setTitle("File teks baru").setView(input)
+            .setPositiveButton("Buat & buka") { _, _ ->
+                var name = input.text.toString().trim()
+                if (name.isEmpty() || name.contains('/')) { toast("Nama tidak valid"); return@setPositiveButton }
+                if (!name.contains('.')) name += ".txt"
+                val f = uniqueName(current, name)
+                try { f.createNewFile(); load(current); openEditor(f) }
+                catch (e: Exception) { toast("Gagal membuat file: " + (e.message ?: "")) }
+            }
+            .setNegativeButton("Batal", null).show()
     }
 
     // ---------------- Info penyimpanan (panel kiri) ----------------
@@ -331,9 +685,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun load(dir: File) {
         current = dir; loaded = true
+        virtualTitle = null
+        adapter.showPath = false
+        emptyText.text = "Folder ini kosong"
+        categoryViews.forEach { it.isActivated = false }
         if (activeTab in tabs.indices) tabs[activeTab].dir = dir
         renderTabs()
         val list = (dir.listFiles()?.toList() ?: emptyList())
+            .filter { showHidden || !it.name.startsWith(".") }
             .sortedWith(compareBy<File> { !it.isDirectory }.then(comparator()))
         pathText.text = displayPath(dir)
         emptyText.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
@@ -352,6 +711,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun goUp() {
+        if (virtualTitle != null) { load(current); return }
         val r = archiveRootOf(current)
         if (r != null && r.path == current.path) {
             // Dari isi arsip kembali ke folder tempat file arsip berada
@@ -364,14 +724,19 @@ class MainActivity : AppCompatActivity() {
         val total = adapter.itemCount
         val mode = sel > 0
         val ro = inCache(current)   // sedang melihat isi arsip (hanya-baca)
-        findViewById<View>(R.id.btnNewFolder).isEnabled = !ro
+        val virt = virtualTitle != null
+        findViewById<View>(R.id.btnNewFolder).isEnabled = !ro && !virt
+        findViewById<View>(R.id.btnNewText).isEnabled = !ro && !virt
+        btnZip.isEnabled = mode && !ro && !virt
+        btnHide.isEnabled = mode && !ro
+        btnHide.text = if (mode && adapter.selected.all { it.name.startsWith(".") }) "Munculkan" else "Sembunyikan"
         selectionText.text = if (mode) "$sel dipilih" else ""
         btnCopy.isEnabled = mode
         btnShare.isEnabled = mode
         btnDelete.isEnabled = mode && !ro
         btnCut.isEnabled = mode && !ro
         btnNone.isEnabled = mode
-        btnPaste.isEnabled = clipFiles.isNotEmpty() && !ro
+        btnPaste.isEnabled = clipFiles.isNotEmpty() && !ro && !virt
         btnRename.isEnabled = sel == 1 && !ro
         btnExtract.isEnabled = !ro && adapter.selected.any { it.isFile && Archives.isArchive(it) }
         // Header "Nama" ikut bergeser saat checkbox muncul/hilang
@@ -382,6 +747,7 @@ class MainActivity : AppCompatActivity() {
             "$sel dari $total item dipilih  \u2022  tekan lama item terpilih untuk menyeret (ke tab atau aplikasi lain)$clip"
         else "$total item  \u2022  tekan lama file/folder untuk memilih$clip"
         if (ro) statusText.text = "Isi arsip (hanya-baca)  •  pilih file lalu Salin, atau seret ke tab lain"
+        if (virt && !mode) statusText.text = "$total hasil  •  ketuk untuk membuka, tekan lama untuk memilih"
     }
 
     // ---------------- Salin / Potong / Tempel ----------------
@@ -438,7 +804,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 dlg.dismiss()
                 onDone()
-                load(current)
+                refreshAfterChange()
                 toast(if (errors.isEmpty()) "Selesai: $n item ${if (cut) "dipindahkan" else "disalin"}"
                       else "Selesai ($n item). Gagal: " + errors.joinToString("; "))
             }
@@ -597,7 +963,7 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         dlg.dismiss()
                         clipFiles = clipFiles.filter { it.exists() }
-                        load(current)
+                        refreshAfterChange()
                         toast(if (failed.isEmpty()) "$n item dihapus" else "$n dihapus. Gagal: " + failed.joinToString(", "))
                     }
                 }.start()
@@ -608,7 +974,7 @@ class MainActivity : AppCompatActivity() {
     private fun installApk(f: File) {
         if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
             AlertDialog.Builder(this).setTitle("Izin instal diperlukan")
-                .setMessage("Izinkan TabFiles memasang aplikasi, lalu kembali dan buka file APK ini lagi.")
+                .setMessage("Izinkan TABFile memasang aplikasi, lalu kembali dan buka file APK ini lagi.")
                 .setPositiveButton("Buka pengaturan") { _, _ ->
                     startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:$packageName")))
@@ -633,6 +999,7 @@ class MainActivity : AppCompatActivity() {
         if (f.isDirectory) { load(f); return }
         if (f.extension.equals("apk", ignoreCase = true)) { installApk(f); return }
         if (Archives.isArchive(f)) { openArchive(f); return }
+        if (isTextFile(f)) { openEditor(f); return }
         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
         try {
             startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeOf(f))
@@ -679,7 +1046,7 @@ class MainActivity : AppCompatActivity() {
         val target = File(f.parentFile, newName)
         if (target.exists()) { toast("Nama \"$newName\" sudah ada"); return }
         val perform = {
-            if (f.renameTo(target)) load(current) else toast("Gagal mengubah nama")
+            if (f.renameTo(target)) { virtualFiles = virtualFiles.map { if (it == f) target else it }; refreshAfterChange() } else toast("Gagal mengubah nama")
         }
         if (f.isFile && f.extension != target.extension) {
             AlertDialog.Builder(this).setTitle("Ubah ekstensi?")
@@ -702,7 +1069,7 @@ class MainActivity : AppCompatActivity() {
                 catch (e: Throwable) { errors.add("${a.name}: ${e.message ?: e.javaClass.simpleName}") }
             }
             runOnUiThread {
-                dlg.dismiss(); load(current)
+                dlg.dismiss(); refreshAfterChange()
                 toast(if (errors.isEmpty()) "Selesai: $total file diekstrak" else "Selesai ($total file). Gagal: " + errors.joinToString("; "))
             }
         }.start()

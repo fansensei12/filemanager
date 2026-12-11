@@ -23,6 +23,7 @@ class FileAdapter(
 
     private var items: List<File> = emptyList()
     val selected = linkedSetOf<File>()
+    var showPath = false   // mode daftar hasil: tampilkan folder asal di bawah nama
     private val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
 
     private class Kind(val label: String, val icon: Int, val fg: Int, val bg: Int)
@@ -89,8 +90,8 @@ class FileAdapter(
         // Layar HP: kolom tanggal/jenis disembunyikan, tanggal tampil di bawah nama
         h.date.visibility = if (compact) View.GONE else View.VISIBLE
         h.type.visibility = if (compact) View.GONE else View.VISIBLE
-        h.sub.visibility = if (compact) View.VISIBLE else View.GONE
-        h.sub.text = h.date.text
+        h.sub.visibility = if (compact || showPath) View.VISIBLE else View.GONE
+        h.sub.text = if (showPath) (f.parent ?: "") else h.date.text
         h.size.text = if (f.isDirectory) "" else Formatter.formatShortFileSize(h.itemView.context, f.length())
         h.check.visibility = if (selected.isNotEmpty()) View.VISIBLE else View.GONE
         h.check.setOnCheckedChangeListener(null)
