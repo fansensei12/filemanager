@@ -27,3 +27,8 @@ Logo adaptive icon, tampilan detail ala Explorer (kolom Nama/Tanggal/Jenis/Ukura
 - **Bagikan**: pilih file/folder → tombol Bagikan → pilih aplikasi (WhatsApp, Gmail, dll.). Folder dibagikan sebagai semua file di dalamnya (maks. 500).
 - **Panel kiri**: tombol menu (☰) di bar atas untuk tampil/sembunyi; geser garis pembatas untuk mengubah lebar. Pengaturan tersimpan.
 - **Layar HP** (lebar < 600dp, termasuk split-screen sempit): panel kiri tersembunyi secara default, kolom tanggal/jenis diganti baris tanggal di bawah nama.
+
+## Folder baru, hapus, instal APK
+- **Folder baru**: membuat folder di lokasi tab aktif.
+- **Hapus**: menghapus item terpilih (dengan konfirmasi, permanen).
+- **APK**: ketuk file .apk untuk memasangnya. Saat pertama kali, izinkan "Pasang aplikasi tidak dikenal" untuk TabFiles di pengaturan. (File APK juga masih bisa diekstrak lewat tombol Ekstrak.)

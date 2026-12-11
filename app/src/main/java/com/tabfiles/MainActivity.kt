@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var sidebar: LinearLayout
     private lateinit var divider: View
     private lateinit var btnShare: TextView
+    private lateinit var btnDelete: TextView
     private val compact by lazy { resources.configuration.screenWidthDp < 600 }
     private val prefs by lazy { getSharedPreferences("ui", MODE_PRIVATE) }
     private lateinit var btnCopy: TextView
@@ -77,6 +78,7 @@ class MainActivity : AppCompatActivity() {
         btnCut = findViewById(R.id.btnCut)
         btnPaste = findViewById(R.id.btnPaste)
         btnShare = findViewById(R.id.btnShare)
+        btnDelete = findViewById(R.id.btnDelete)
         btnExtract = findViewById(R.id.btnExtract)
         btnRename = findViewById(R.id.btnRename)
         btnNone = findViewById(R.id.btnNone)
@@ -105,6 +107,8 @@ class MainActivity : AppCompatActivity() {
         btnCut.setOnClickListener { copySelected(true) }
         btnPaste.setOnClickListener { pasteHere() }
         btnShare.setOnClickListener { shareSelected() }
+        btnDelete.setOnClickListener { deleteSelected() }
+        findViewById<View>(R.id.btnNewFolder).setOnClickListener { newFolder() }
         btnExtract.setOnClickListener { extractSelected() }
         btnRename.setOnClickListener { renameSelected() }
 
@@ -284,6 +288,7 @@ class MainActivity : AppCompatActivity() {
         selectionText.text = if (mode) "$sel dipilih" else ""
         btnCopy.isEnabled = mode
         btnShare.isEnabled = mode
+        btnDelete.isEnabled = mode
         btnCut.isEnabled = mode
         btnNone.isEnabled = mode
         btnPaste.isEnabled = clipFiles.isNotEmpty()
@@ -391,11 +396,76 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---------------- Folder baru, hapus, instal APK ----------------
+
+    private fun newFolder() {
+        val input = EditText(this).apply { setText("Folder baru"); setSingleLine(); selectAll() }
+        AlertDialog.Builder(this).setTitle("Folder baru").setView(input)
+            .setPositiveButton("Buat") { _, _ ->
+                val name = input.text.toString().trim()
+                when {
+                    name.isEmpty() || name.contains('/') -> toast("Nama folder tidak valid")
+                    File(current, name).exists() -> toast("\"$name\" sudah ada")
+                    File(current, name).mkdirs() -> load(current)
+                    else -> toast("Gagal membuat folder")
+                }
+            }
+            .setNegativeButton("Batal", null).show()
+    }
+
+    private fun deleteSelected() {
+        val items = adapter.selected.toList()
+        if (items.isEmpty()) return
+        AlertDialog.Builder(this).setTitle("Hapus ${items.size} item?")
+            .setMessage("Item (dan isi folder) akan dihapus permanen dan tidak bisa dikembalikan.")
+            .setPositiveButton("Hapus") { _, _ ->
+                val dlg = AlertDialog.Builder(this).setTitle("Menghapus...")
+                    .setMessage("Mohon tunggu").setCancelable(false).show()
+                Thread {
+                    var n = 0
+                    val failed = mutableListOf<String>()
+                    for (f in items) {
+                        try { if (f.deleteRecursively()) n++ else failed.add(f.name) }
+                        catch (e: Throwable) { failed.add(f.name) }
+                    }
+                    runOnUiThread {
+                        dlg.dismiss()
+                        clipFiles = clipFiles.filter { it.exists() }
+                        load(current)
+                        toast(if (failed.isEmpty()) "$n item dihapus" else "$n dihapus. Gagal: " + failed.joinToString(", "))
+                    }
+                }.start()
+            }
+            .setNegativeButton("Batal", null).show()
+    }
+
+    private fun installApk(f: File) {
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this).setTitle("Izin instal diperlukan")
+                .setMessage("Izinkan TabFiles memasang aplikasi, lalu kembali dan buka file APK ini lagi.")
+                .setPositiveButton("Buka pengaturan") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton("Batal", null).show()
+            return
+        }
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        } catch (e: ActivityNotFoundException) {
+            toast("Tidak ditemukan aplikasi pemasang paket")
+        }
+    }
+
     private fun mimeOf(f: File) = MimeTypeMap.getSingleton()
         .getMimeTypeFromExtension(f.extension.lowercase()) ?: "application/octet-stream"
 
     private fun openItem(f: File) {
         if (f.isDirectory) { load(f); return }
+        if (f.extension.equals("apk", ignoreCase = true)) { installApk(f); return }
         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
         try {
             startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeOf(f))

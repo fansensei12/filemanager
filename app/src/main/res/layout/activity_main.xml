@@ -57,6 +57,9 @@
             android:layout_height="match_parent" android:scrollbars="none">
             <LinearLayout android:layout_width="wrap_content" android:layout_height="match_parent"
                 android:orientation="horizontal" android:gravity="center_vertical">
+                <TextView android:id="@+id/btnNewFolder" style="@style/Chip"
+                    android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp"
+                    android:text="Folder baru" android:drawableStart="@drawable/ic_new_folder" />
                 <TextView android:id="@+id/btnCopy" style="@style/Chip"
                     android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp"
                     android:text="Salin" android:drawableStart="@drawable/ic_copy" />
@@ -75,6 +78,9 @@
                 <TextView android:id="@+id/btnRename" style="@style/Chip"
                     android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp"
                     android:text="Ubah nama" android:drawableStart="@drawable/ic_edit" />
+                <TextView android:id="@+id/btnDelete" style="@style/Chip"
+                    android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp"
+                    android:text="Hapus" android:drawableStart="@drawable/ic_delete" />
                 <TextView android:id="@+id/btnAll" style="@style/Chip"
                     android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp"
                     android:text="Pilih semua" android:drawableStart="@drawable/ic_check_box" />
