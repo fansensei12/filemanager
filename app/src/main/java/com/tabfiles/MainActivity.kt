@@ -7,24 +7,31 @@ import android.content.ClipboardManager
 import android.content.ClipDescription
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.content.res.ColorStateList
 import android.os.StatFs
 import android.os.storage.StorageManager
 import android.text.format.Formatter
 import android.view.DragEvent
+import android.view.Gravity
 import java.io.BufferedOutputStream
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.MimeTypeMap
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -32,11 +39,13 @@ import android.widget.CheckBox
 import android.widget.ProgressBar
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.recyclerview.widget.GridLayoutManager
@@ -697,47 +706,167 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------- Berbagi lewat jaringan lokal (Wi-Fi / hotspot) ----------------
 
+    private val shareHandler = Handler(Looper.getMainLooper())
+    private var shareTicker: Runnable? = null
+
     private fun updateNetIcon() {
         val b = findViewById<ImageButton>(R.id.btnNet)
         b.imageTintList = ColorStateList.valueOf(if (ShareHost.running) 0xFF2ECC71.toInt() else 0xFFFFFFFF.toInt())
     }
 
-    private fun shareNetDialog() {
-        if (ShareHost.running) { showShareInfo(); return }
-        if (NetUtil.ipv4Addresses().isEmpty()) {
-            toast("Tidak ada jaringan lokal. Sambungkan ke Wi-Fi atau aktifkan hotspot dulu")
-            return
+    private fun roundBg(color: Int, radiusDp: Int, stroke: Int? = null): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radiusDp).toFloat()
+            if (stroke != null) setStroke(dp(1), stroke)
         }
-        val dirHere = if (virtualTitle == null && !inCache(current)) current else root
-        val rbHere = RadioButton(this).apply { id = View.generateViewId(); text = "Folder ini: " + tabTitle(dirHere) }
-        val rbAll = RadioButton(this).apply { id = View.generateViewId(); text = "Seluruh penyimpanan internal" }
-        val rg = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL; addView(rbHere); addView(rbAll) }
-        rbHere.isChecked = true
-        val code = java.security.SecureRandom().nextInt(900000) + 100000
-        val pass = EditText(this).apply {
-            hint = "Kata sandi (kosong = tanpa kata sandi)"; setText(code.toString()); setSingleLine()
+
+    private fun txt(text: String, sp: Float, color: Int, bold: Boolean = false, mono: Boolean = false): TextView =
+        TextView(this).apply {
+            this.text = text
+            textSize = sp
+            setTextColor(color)
+            typeface = Typeface.create(if (mono) Typeface.MONOSPACE else Typeface.DEFAULT,
+                if (bold) Typeface.BOLD else Typeface.NORMAL)
         }
-        val cbWrite = CheckBox(this).apply { text = "Izinkan unggah, folder baru & hapus dari browser" }
-        val note = TextView(this).apply {
-            text = "Perangkat lain harus tersambung ke Wi-Fi atau hotspot yang sama. Buka alamat yang tampil di browser, " +
-                "nama pengguna bebas, kata sandi sesuai isian di atas. Koneksi tidak dienkripsi (HTTP), " +
-                "gunakan hanya di jaringan yang Anda percaya."
-            textSize = 12f
-            setPadding(0, dp(8), 0, 0)
+
+    private fun pill(text: String, fill: Int, fg: Int, stroke: Int? = null, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            this.text = text
+            setTextColor(fg)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = roundBg(fill, 10, stroke)
+            setPadding(dp(16), dp(11), dp(16), dp(11))
+            isClickable = true
+            setOnClickListener { onClick() }
         }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(8), dp(24), 0)
-            addView(rg); addView(pass); addView(cbWrite); addView(note)
-        }
-        AlertDialog.Builder(this).setTitle("Berbagi lewat Wi-Fi / hotspot").setView(box)
-            .setPositiveButton("Mulai") { _, _ ->
-                startShare(if (rbAll.isChecked) root else dirHere, pass.text.toString().trim(), cbWrite.isChecked)
-            }
-            .setNegativeButton("Batal", null).show()
+
+    private fun vlp(top: Int = 0) = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top) }
+
+    private fun sectionCard(title: String?, vararg views: View): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = roundBg(0xFFF3F6FA.toInt(), 12)
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        if (title != null) addView(txt(title, 12f, 0xFF5F6B7A.toInt(), true))
+        views.forEach { addView(it) }
     }
 
-    private fun startShare(dir: File, pw: String, write: Boolean) {
+    private fun shareHeader(title: String, subtitle: String, color: Int): View {
+        val icon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_wifi)
+            imageTintList = ColorStateList.valueOf(0xFFFFFFFF.toInt())
+            background = roundBg(color, 24)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(txt(title, 18f, 0xFF1B2430.toInt(), true))
+            addView(txt(subtitle, 12f, 0xFF5F6B7A.toInt()))
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(icon, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
+        }
+    }
+
+    private fun shareNetDialog() {
+        val holder = FrameLayout(this)
+        val scroll = ScrollView(this).apply { addView(holder) }
+        val dlg = AlertDialog.Builder(this).setView(scroll).create()
+        dlg.setOnDismissListener {
+            shareTicker?.let { shareHandler.removeCallbacks(it) }
+            shareTicker = null
+        }
+        var render: () -> Unit = {}
+        render = {
+            holder.removeAllViews()
+            holder.addView(
+                if (ShareHost.running) shareRunningView(dlg) { render() }
+                else shareConfigView(dlg) { render() }
+            )
+        }
+        render()
+        dlg.show()
+    }
+
+    private fun shareConfigView(dlg: AlertDialog, onStarted: () -> Unit): View {
+        val eps = NetUtil.endpoints()
+        val dirHere = if (virtualTitle == null && !inCache(current)) current else root
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(16))
+        }
+        box.addView(shareHeader("Berbagi lewat Wi-Fi / Hotspot",
+            "Kirim dan terima file dari PC atau HP lain tanpa kabel", 0xFF1F3A5F.toInt()))
+
+        // Status jaringan
+        val net = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundBg(if (eps.isEmpty()) 0xFFFFF4E5.toInt() else 0xFFE8F5EC.toInt(), 12)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        if (eps.isEmpty()) {
+            net.addView(txt("Tidak ada jaringan lokal terdeteksi.\nSambungkan ke Wi-Fi atau aktifkan hotspot lebih dulu.",
+                13f, 0xFF9A5B00.toInt()))
+        } else {
+            net.addView(txt("Jaringan terdeteksi", 12f, 0xFF2E7D32.toInt(), true))
+            eps.forEach { net.addView(txt("\u25CF " + it.label + "   " + it.ip, 14f, 0xFF1B2430.toInt(), false, true)) }
+        }
+        box.addView(net, vlp(14))
+
+        // Folder
+        val rbHere = RadioButton(this).apply { id = View.generateViewId(); text = "Folder ini: " + tabTitle(dirHere); textSize = 14f }
+        val rbAll = RadioButton(this).apply { id = View.generateViewId(); text = "Seluruh penyimpanan internal"; textSize = 14f }
+        val rg = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL; addView(rbHere); addView(rbAll) }
+        rbHere.isChecked = true
+        box.addView(sectionCard("FOLDER YANG DIBAGIKAN", rg), vlp(12))
+
+        // Keamanan
+        val pass = EditText(this).apply {
+            hint = "Kata sandi (kosong = tanpa sandi)"
+            setText((java.security.SecureRandom().nextInt(900000) + 100000).toString())
+            setSingleLine(); textSize = 15f; typeface = Typeface.MONOSPACE
+        }
+        val rnd = pill("Acak", 0xFFE8EEF7.toInt(), 0xFF1F3A5F.toInt()) {
+            pass.setText((java.security.SecureRandom().nextInt(900000) + 100000).toString())
+        }
+        val passRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(pass, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(rnd, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
+        }
+        val sw = SwitchCompat(this).apply { text = "Izinkan unggah, folder baru & hapus"; textSize = 14f }
+        box.addView(sectionCard("KEAMANAN", passRow, sw), vlp(12))
+
+        box.addView(txt("Buka alamat di browser perangkat lain yang tersambung ke jaringan yang sama. " +
+            "Koneksi HTTP tidak terenkripsi, gunakan hanya di jaringan yang Anda percaya.",
+            11.5f, 0xFF5F6B7A.toInt()), vlp(12))
+
+        val cancel = pill("Batal", 0x00FFFFFF, 0xFF1F3A5F.toInt(), 0xFFB8C2CF.toInt()) { dlg.dismiss() }
+        val start = pill("Mulai berbagi", if (eps.isEmpty()) 0xFFB0BAC8.toInt() else 0xFF2E9E5B.toInt(), 0xFFFFFFFF.toInt()) {
+            if (eps.isEmpty()) {
+                toast("Sambungkan ke Wi-Fi atau aktifkan hotspot dulu")
+            } else {
+                startShare(if (rbAll.isChecked) root else dirHere, pass.text.toString().trim(), sw.isChecked, onStarted)
+            }
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(cancel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(start, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f).apply { marginStart = dp(10) })
+        }
+        box.addView(row, vlp(16))
+        return box
+    }
+
+    private fun startShare(dir: File, pw: String, write: Boolean, onOk: () -> Unit) {
         if (pw.isEmpty() && write) { toast("Isi kata sandi jika mengizinkan unggah/hapus"); return }
         val doStart = {
             val err = ShareHost.start(applicationContext, dir, if (pw.isEmpty()) null else pw, write)
@@ -749,37 +878,89 @@ class MainActivity : AppCompatActivity() {
                 }
                 ContextCompat.startForegroundService(this, Intent(this, ShareService::class.java))
                 updateNetIcon()
-                showShareInfo()
+                onOk()
             }
         }
         if (isLocked(dir)) requirePin { doStart() } else doStart()
     }
 
-    private fun showShareInfo() {
-        val s = ShareHost.server ?: return
-        val urls = NetUtil.ipv4Addresses().map { "http://$it:${s.port}" }
-        val sb = StringBuilder()
-        sb.append("Buka alamat ini di browser perangkat lain (harus di Wi-Fi/hotspot yang sama):\n\n")
-        if (urls.isEmpty()) sb.append("(jaringan tidak terdeteksi)\n") else urls.forEach { sb.append(it).append("\n") }
-        sb.append("\nFolder: ").append(s.root.path)
-        sb.append("\nNama pengguna: bebas")
-        sb.append("\nKata sandi: ").append(s.password ?: "(tanpa kata sandi)")
-        sb.append("\nMode: ").append(if (s.allowWrite) "unduh + unggah/hapus" else "hanya unduh")
-        val d = AlertDialog.Builder(this).setTitle("Berbagi aktif")
-            .setMessage(sb.toString())
-            .setPositiveButton("Salin alamat") { _, _ ->
-                val text = urls.firstOrNull() ?: ""
-                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("alamat", text))
+    private fun shareRunningView(dlg: AlertDialog, onStopped: () -> Unit): View {
+        val s = ShareHost.server ?: return View(this)
+        val eps = NetUtil.endpoints()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(16))
+        }
+        box.addView(shareHeader("Berbagi aktif", "Buka salah satu alamat di bawah dari perangkat lain", 0xFF2E9E5B.toInt()))
+
+        if (eps.isEmpty()) {
+            box.addView(sectionCard(null, txt("Jaringan tidak terdeteksi. Pastikan Wi-Fi/hotspot masih aktif.",
+                13f, 0xFF9A5B00.toInt())), vlp(14))
+        }
+        eps.forEach { ep ->
+            val url = "http://" + ep.ip + ":" + s.port
+            val urlTv = txt(url, 18f, 0xFF1F3A5F.toInt(), true, true).apply { setTextIsSelectable(true) }
+            val copy = pill("Salin", 0xFF1F3A5F.toInt(), 0xFFFFFFFF.toInt()) {
+                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("alamat", url))
                 toast("Alamat disalin")
             }
-            .setNeutralButton("Hentikan") { _, _ ->
-                ShareHost.stop()
-                stopService(Intent(this, ShareService::class.java))
-                updateNetIcon()
-                toast("Berbagi dihentikan")
+            val share = pill("Bagikan", 0xFFE8EEF7.toInt(), 0xFF1F3A5F.toInt()) {
+                startActivity(Intent.createChooser(
+                    Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), "Bagikan alamat"))
             }
-            .setNegativeButton("Tutup", null).show()
-        d.findViewById<TextView>(android.R.id.message)?.setTextIsSelectable(true)
+            val btns = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(10), 0, 0)
+                addView(copy)
+                addView(share, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
+            }
+            box.addView(sectionCard(ep.label + "  (" + ep.iface + ")", urlTv, btns), vlp(12))
+        }
+
+        fun infoRow(k: String, v: String): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(3), 0, dp(3))
+            addView(txt(k, 12f, 0xFF5F6B7A.toInt()), LinearLayout.LayoutParams(dp(110), ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(txt(v, 13f, 0xFF1B2430.toInt()).apply { setTextIsSelectable(true) },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        box.addView(sectionCard("PENGATURAN",
+            infoRow("Folder", s.root.path),
+            infoRow("Nama pengguna", "bebas (isi apa saja)"),
+            infoRow("Kata sandi", s.password ?: "(tanpa kata sandi)"),
+            infoRow("Mode", if (s.allowWrite) "Unduh + unggah/hapus" else "Hanya unduh")), vlp(12))
+
+        val stats = txt("", 12f, 0xFF5F6B7A.toInt())
+        box.addView(stats, vlp(12))
+        val tick = object : Runnable {
+            override fun run() {
+                val sv = ShareHost.server ?: return
+                stats.text = "Perangkat aktif: " + sv.activeClients() +
+                    "   \u2022   Terkirim: " + Formatter.formatShortFileSize(this@MainActivity, sv.bytesOut.get()) +
+                    "   \u2022   Diterima: " + Formatter.formatShortFileSize(this@MainActivity, sv.bytesIn.get())
+                shareHandler.postDelayed(this, 1000)
+            }
+        }
+        shareTicker?.let { shareHandler.removeCallbacks(it) }
+        shareTicker = tick
+        tick.run()
+
+        val stop = pill("Hentikan", 0x00FFFFFF, 0xFFE4572E.toInt(), 0xFFE4572E.toInt()) {
+            ShareHost.stop()
+            stopService(Intent(this, ShareService::class.java))
+            updateNetIcon()
+            toast("Berbagi dihentikan")
+            onStopped()
+        }
+        val close = pill("Tutup", 0xFF1F3A5F.toInt(), 0xFFFFFFFF.toInt()) { dlg.dismiss() }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(stop, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(close, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
+        }
+        box.addView(row, vlp(16))
+        return box
     }
 
     // ---------------- Tentang ----------------

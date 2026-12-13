@@ -10,6 +10,8 @@ object Media {
     val videoExt = setOf("mp4", "m4v", "mkv", "webm", "avi", "mov", "3gp", "3g2", "flv",
         "mts", "m2ts", "wmv", "asf", "mpg", "mpeg", "ogv", "vob")
 
+    val audioExt = setOf("mp3", "wav", "ogg", "m4a", "flac", "aac", "opus")
+
     fun isImage(f: File) = f.extension.lowercase() in imageExt
     fun isVideo(f: File) = f.extension.lowercase() in videoExt
 

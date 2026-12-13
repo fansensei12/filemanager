@@ -72,3 +72,8 @@ Panel kiri menampilkan kartu penyimpanan (terpakai / total / tersedia + bar warn
 - Ikon Wi-Fi di bar atas → pilih folder (folder ini / seluruh penyimpanan), kata sandi, dan apakah boleh unggah/hapus → **Mulai**. Alamat seperti `http://192.168.1.5:8080` muncul; buka di browser perangkat lain pada Wi-Fi/hotspot yang sama.
 - Halaman web: jelajah folder, unduh file (mendukung streaming video/lanjut unduh), unduh folder sebagai ZIP, dan (jika diizinkan) unggah banyak file dengan seret-lepas, folder baru, hapus.
 - Berjalan di latar belakang lewat notifikasi (ada tombol Hentikan). Item terkunci PIN dan file tersembunyi tidak ikut tampil. Koneksi HTTP biasa (tidak terenkripsi).
+
+## Tampilan berbagi & halaman web desktop
+- **Alamat IP**: hanya antarmuka jaringan lokal yang ditampilkan (Wi-Fi/Hotspot, Ethernet, USB/Bluetooth tethering, Wi-Fi Direct), lengkap dengan labelnya. Alamat data seluler (rmnet/ccmni) dan VPN disembunyikan. Rentang 192.168.x.x, 10.x.x.x, dan 172.16–31.x.x semuanya normal; angka tergantung router/hotspot.
+- **Dialog di aplikasi**: kartu jaringan terdeteksi, pilihan folder, kata sandi + tombol Acak, saklar izin unggah; saat aktif ada alamat besar dengan tombol Salin/Bagikan, ringkasan pengaturan, dan statistik langsung (perangkat aktif, terkirim, diterima).
+- **Halaman web (PC/laptop)**: tata letak lebar, tampilan Daftar/Kotak dengan thumbnail foto & video, cari, urutkan (ingat pilihan), seret-lepas unggah. Klik foto/video/audio membuka penampil layar penuh: panah kiri/kanan atau geser untuk berpindah, Esc untuk menutup, klik foto untuk zoom, video bisa di-seek. HEIC/TIFF/DNG dikonversi ke JPEG otomatis agar bisa dibuka di browser.

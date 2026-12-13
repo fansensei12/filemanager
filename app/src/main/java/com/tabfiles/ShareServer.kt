@@ -22,31 +22,56 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-/** Alamat IPv4 lokal (Wi-Fi / hotspot / tethering) perangkat ini. */
+/** Satu alamat jaringan lokal perangkat ini. */
+class Endpoint(val iface: String, val label: String, val ip: String)
+
 object NetUtil {
-    fun ipv4Addresses(): List<String> {
-        val res = mutableListOf<String>()
+    private fun labelFor(name: String): String? = when {
+        name.startsWith("wlan") -> "Wi-Fi / Hotspot"
+        name.startsWith("swlan") || name.startsWith("softap") || name.startsWith("ap") -> "Hotspot"
+        name.startsWith("p2p") -> "Wi-Fi Direct"
+        name.startsWith("rndis") || name.startsWith("usb") -> "USB tethering"
+        name.startsWith("eth") || name.startsWith("en") -> "Ethernet"
+        name.startsWith("bt-pan") || name.startsWith("bnep") -> "Bluetooth tethering"
+        else -> null
+    }
+
+    // Antarmuka data seluler / VPN / virtual: bukan jaringan lokal yang bisa dijangkau perangkat lain
+    private fun isMobileOrVirtual(name: String) = listOf("rmnet", "ccmni", "pdp", "ppp", "tun", "dummy",
+        "v4-", "clat", "ifb", "sit", "ip6", "lo", "tap", "wg").any { name.startsWith(it) }
+
+    private fun order(label: String) = when (label) {
+        "Wi-Fi / Hotspot" -> 0; "Hotspot" -> 1; "Ethernet" -> 2; "USB tethering" -> 3; else -> 4
+    }
+
+    /** Alamat jaringan lokal. Data seluler (mis. 10.x dari rmnet) sengaja tidak ditampilkan. */
+    fun endpoints(): List<Endpoint> {
+        val known = mutableListOf<Endpoint>()
+        val other = mutableListOf<Endpoint>()
         try {
             for (ni in NetworkInterface.getNetworkInterfaces()) {
                 if (!ni.isUp || ni.isLoopback) continue
+                val name = ni.name.lowercase()
                 for (a in ni.inetAddresses) {
-                    if (a is Inet4Address && !a.isLoopbackAddress && a.isSiteLocalAddress) {
-                        val h = a.hostAddress
-                        if (h != null) res.add(h)
-                    }
+                    if (a !is Inet4Address || a.isLoopbackAddress || !a.isSiteLocalAddress) continue
+                    val ip = a.hostAddress ?: continue
+                    val label = labelFor(name)
+                    if (label != null) known.add(Endpoint(ni.name, label, ip))
+                    else if (!isMobileOrVirtual(name)) other.add(Endpoint(ni.name, "Jaringan (" + ni.name + ")", ip))
                 }
             }
         } catch (e: Exception) { }
-        return res
+        return (if (known.isNotEmpty()) known else other).sortedBy { order(it.label) }
     }
+
+    fun ipv4Addresses(): List<String> = endpoints().map { it.ip }
 }
 
 /** Pemegang server aktif (satu per proses). */
@@ -79,7 +104,7 @@ object ShareHost {
     }
 }
 
-/** Server HTTP sederhana: jelajah folder, unduh (dengan Range), unduh ZIP, dan (opsional) unggah/hapus/folder baru. */
+/** Server HTTP: jelajah folder, pratinjau gambar/video, unduh (Range), ZIP, dan (opsional) unggah/hapus/folder baru. */
 class HttpFileServer(
     val root: File,
     val password: String?,
@@ -88,8 +113,12 @@ class HttpFileServer(
 ) {
     var port = 0
         private set
+    val bytesOut = AtomicLong()
+    val bytesIn = AtomicLong()
+    private val clients = ConcurrentHashMap<String, Long>()
     private var ss: ServerSocket? = null
     private val pool = Executors.newCachedThreadPool()
+    private val thumbSem = Semaphore(3)
     @Volatile private var stopped = false
     private val rootAbs: String = root.toPath().normalize().toFile().path
     private val rootCanon: String = try { root.canonicalPath } catch (e: IOException) { rootAbs }
@@ -98,6 +127,11 @@ class HttpFileServer(
 
     private class Req(val method: String, val path: String, val query: Map<String, String>,
                       val headers: Map<String, String>, val ip: String)
+
+    fun activeClients(): Int {
+        val cut = System.currentTimeMillis() - 300000L
+        return clients.values.count { it > cut }
+    }
 
     fun start() {
         var lastErr: Exception? = null
@@ -110,11 +144,11 @@ class HttpFileServer(
                 break
             } catch (e: Exception) { lastErr = e }
         }
-        val s = ss ?: throw (lastErr ?: IOException("Port 8080-8099 tidak tersedia"))
+        val srv = ss ?: throw (lastErr ?: IOException("Port 8080-8099 tidak tersedia"))
         pool.execute {
             while (!stopped) {
                 try {
-                    val c = s.accept()
+                    val c = srv.accept()
                     pool.execute { handle(c) }
                 } catch (e: Exception) { if (stopped) break }
             }
@@ -207,10 +241,13 @@ class HttpFileServer(
             return
         }
         fails.remove(r.ip)
+        clients[r.ip] = now
         val rel = r.query["p"] ?: ""
         when {
             r.method == "GET" && (r.path == "/" || r.path == "/browse") -> browse(out, rel)
             r.method == "GET" && r.path == "/dl" -> download(r, out, rel)
+            r.method == "GET" && r.path == "/thumb" -> thumb(r, out, rel)
+            r.method == "GET" && r.path == "/view" -> view(r, out, rel)
             r.method == "GET" && r.path == "/zip" -> zip(out, rel)
             r.method == "PUT" && r.path == "/up" -> if (writeOk(r, out)) upload(r, input, out, rel)
             r.method == "POST" && r.path == "/mkdir" -> if (writeOk(r, out)) mkdir(r, out, rel)
@@ -288,6 +325,8 @@ class HttpFileServer(
                 '\n' -> sb.append("\\n")
                 '\r' -> sb.append("\\r")
                 '<' -> sb.append("\\u003c")
+                '\u2028' -> sb.append("\\u2028")
+                '\u2029' -> sb.append("\\u2029")
                 else -> sb.append(c)
             }
         }
@@ -302,25 +341,17 @@ class HttpFileServer(
         return (if (inline) "inline" else "attachment") + "; filename=\"" + ascii + "\"; filename*=UTF-8''" + enc(name)
     }
 
-    private fun fmtSize(n: Long): String {
-        val kb = 1024.0
-        return when {
-            n < 1024 -> "$n B"
-            n < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", n / kb)
-            n < 1024L * 1024 * 1024 -> String.format(Locale.US, "%.1f MB", n / (kb * kb))
-            else -> String.format(Locale.US, "%.2f GB", n / (kb * kb * kb))
-        }
-    }
-
-    private fun icon(f: File): String {
-        if (f.isDirectory) return "\uD83D\uDCC1"
+    private fun kindOf(f: File): String {
+        if (f.isDirectory) return "dir"
         val e = f.extension.lowercase()
         return when {
-            Media.isImage(f) -> "\uD83D\uDDBC"
-            Media.isVideo(f) -> "\uD83C\uDFAC"
-            e in setOf("mp3", "wav", "ogg", "m4a", "flac", "aac", "opus") -> "\uD83C\uDFB5"
-            e in setOf("zip", "rar", "7z", "tar", "gz", "bz2", "apk") -> "\uD83D\uDCE6"
-            else -> "\uD83D\uDCC4"
+            Media.isImage(f) -> "img"
+            Media.isVideo(f) -> "vid"
+            e in Media.audioExt -> "aud"
+            e == "pdf" -> "pdf"
+            e in setOf("zip", "rar", "7z", "tar", "gz", "bz2", "apk") -> "arc"
+            e in setOf("txt", "md", "log", "json", "xml", "csv", "html", "css", "js", "kt", "java", "py", "sh") -> "txt"
+            else -> "oth"
         }
     }
 
@@ -329,85 +360,230 @@ class HttpFileServer(
     private fun browse(out: OutputStream, relIn: String) {
         val dir = resolve(relIn)
         if (dir == null || !dir.isDirectory) {
-            sendBytes(out, 404, "text/html; charset=utf-8", page("Tidak ditemukan", "", "<p>Folder tidak ditemukan.</p>").toByteArray()); return
+            sendBytes(out, 404, "text/html; charset=utf-8",
+                page("Tidak ditemukan", "", "<p>Folder tidak ditemukan.</p>").toByteArray()); return
         }
         val rel = relOf(dir)
         val list = (dir.listFiles() ?: emptyArray()).filter { !blocked(it) }
-            .sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
-        val sdf = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
-        val rows = StringBuilder()
-        for (f in list) {
-            val childRel = relOf(f)
-            val isDir = f.isDirectory
-            val href = if (isDir) "/?p=" + enc(childRel) else "/dl?p=" + enc(childRel) + "&inline=1"
-            val actions = StringBuilder()
-            if (isDir) actions.append("<a href=\"/zip?p=").append(esc(enc(childRel))).append("\">ZIP</a>")
-            else actions.append("<a href=\"/dl?p=").append(esc(enc(childRel))).append("\">Unduh</a>")
-            if (allowWrite) {
-                actions.append(" &nbsp; <a href=\"#\" class=\"danger\" data-p=\"").append(esc(childRel))
-                    .append("\" data-n=\"").append(esc(f.name)).append("\" onclick=\"del(this);return false\">Hapus</a>")
-            }
-            rows.append("<tr><td class=\"ic\">").append(icon(f)).append("</td><td class=\"nm\"><a href=\"")
-                .append(esc(href)).append("\">").append(esc(f.name)).append("</a></td><td class=\"sz\">")
-                .append(if (isDir) "" else fmtSize(f.length())).append("</td><td class=\"dt\">")
-                .append(sdf.format(Date(f.lastModified()))).append("</td><td class=\"ac\">")
-                .append(actions).append("</td></tr>")
+        val items = StringBuilder("[")
+        list.forEachIndexed { i, f ->
+            if (i > 0) items.append(',')
+            items.append("{\"n\":").append(jsStr(f.name))
+                .append(",\"p\":").append(jsStr(relOf(f)))
+                .append(",\"d\":").append(f.isDirectory)
+                .append(",\"s\":").append(if (f.isDirectory) 0L else f.length())
+                .append(",\"t\":").append(f.lastModified())
+                .append(",\"k\":").append(jsStr(kindOf(f))).append('}')
         }
-        val crumbs = StringBuilder("<a href=\"/\">Beranda</a>")
-        var acc = ""
-        for (seg in rel.split('/').filter { it.isNotEmpty() }) {
-            acc = if (acc.isEmpty()) seg else "$acc/$seg"
-            crumbs.append(" / <a href=\"/?p=").append(esc(enc(acc))).append("\">").append(esc(seg)).append("</a>")
-        }
-        val tools = StringBuilder()
-        tools.append("<a class=\"btn\" href=\"/zip?p=").append(esc(enc(rel))).append("\">Unduh folder (ZIP)</a>")
-        var writeUi = ""
-        if (allowWrite) {
-            tools.append("<label class=\"btn\">Unggah file<input type=\"file\" multiple hidden onchange=\"uploadFiles(this.files)\"></label>")
-            tools.append("<button class=\"btn\" onclick=\"mkdir()\">Folder baru</button>")
-            writeUi = "<div id=\"drop\" class=\"drop\">Seret file ke sini untuk mengunggah</div><div id=\"prog\" class=\"mut\"></div>"
-        }
-        val body = "<nav class=\"crumbs\">" + crumbs + "</nav><div class=\"tools\">" + tools + "</div>" + writeUi +
-            "<table>" + (if (list.isEmpty()) "<tr><td class=\"mut\">Folder kosong</td></tr>" else rows.toString()) + "</table>"
-        val script = "var CAN_WRITE = " + allowWrite + "; var CUR = " + jsStr(rel) + ";"
-        sendBytes(out, 200, "text/html; charset=utf-8", page(if (rel.isEmpty()) "Beranda" else rel, script, body).toByteArray())
+        items.append(']')
+        val script = "var CAN_WRITE = " + allowWrite + "; var CUR = " + jsStr(rel) + "; var ROOT = \"Beranda\"; var ITEMS = " + items + ";\n" + APP_JS
+        sendBytes(out, 200, "text/html; charset=utf-8", page(if (rel.isEmpty()) "Beranda" else rel, script, SKELETON).toByteArray())
     }
 
     private fun page(title: String, script: String, body: String): String = """<!doctype html>
 <html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TABFile - ${esc(title)}</title>
 <style>
-:root{--bg:#f5f7fa;--card:#fff;--fg:#1b2430;--mut:#5f6b7a;--line:#e3e8ef;--acc:#2f80ed;--head:#1f3a5f}
-@media(prefers-color-scheme:dark){:root{--bg:#10151c;--card:#18202a;--fg:#e6ebf2;--mut:#93a0b2;--line:#263040;--acc:#5a9bff;--head:#0f2342}}
-*{box-sizing:border-box}body{margin:0;font:15px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
-header{background:var(--head);color:#fff;padding:14px 20px}.brand{font-size:20px;font-weight:700}.sub{font-size:11px;opacity:.75}
-main{max-width:980px;margin:0 auto;padding:16px}.crumbs{margin:4px 0 12px;word-break:break-all}
+:root{--bg:#f3f5f9;--card:#fff;--fg:#1b2430;--mut:#5f6b7a;--line:#e3e8ef;--acc:#2f80ed;--head:#1f3a5f;--hov:#eef4ff;--thbg:#eaeff6}
+@media(prefers-color-scheme:dark){:root{--bg:#0f141b;--card:#171f29;--fg:#e6ebf2;--mut:#93a0b2;--line:#263040;--acc:#5a9bff;--head:#0f2342;--hov:#1d2a3b;--thbg:#202b3a}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+header{background:var(--head);color:#fff;padding:12px 24px;display:flex;align-items:center;gap:12px;box-shadow:0 2px 6px rgba(0,0,0,.2)}
+.lg{font-size:26px}.brand{font-size:19px;font-weight:700;line-height:1.1}.sub{font-size:11px;opacity:.75}
+main{max-width:1280px;margin:0 auto;padding:18px 24px 40px}
+.bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:14px}
+.crumbs{font-size:15px;word-break:break-all}.crumbs span{color:var(--mut);margin:0 2px}
 a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
-.tools{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
-.btn{background:var(--card);border:1px solid var(--line);color:var(--fg);padding:8px 12px;border-radius:8px;cursor:pointer;font:inherit}
-.drop{border:2px dashed var(--line);border-radius:10px;padding:18px;text-align:center;color:var(--mut);margin-bottom:8px}
-.drop.on{border-color:var(--acc);color:var(--acc)}.mut{color:var(--mut);margin-bottom:8px}
-table{width:100%;border-collapse:collapse;background:var(--card);border-radius:10px;overflow:hidden}
-td{padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
-.ic{width:34px;font-size:20px;text-align:center}.nm{word-break:break-all}
-.sz,.dt{color:var(--mut);white-space:nowrap;font-size:13px}.ac{white-space:nowrap;text-align:right;font-size:13px}
-.danger{color:#e4572e}@media(max-width:640px){.dt{display:none}}
+.ctl{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input[type=search],select{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit}
+input[type=search]{min-width:200px}
+.btn{background:var(--card);border:1px solid var(--line);color:var(--fg);padding:8px 12px;border-radius:8px;cursor:pointer;font:inherit;display:inline-block}
+.btn:hover{background:var(--hov);text-decoration:none}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{background:var(--card);color:var(--fg);border:0;padding:8px 12px;cursor:pointer;font:inherit}.seg button.on{background:var(--acc);color:#fff}
+.drop{border:2px dashed var(--line);border-radius:12px;padding:16px;text-align:center;color:var(--mut);margin-bottom:10px}
+.drop.on{border-color:var(--acc);color:var(--acc);background:var(--hov)}.mut{color:var(--mut)}.c{text-align:center;margin:14px 0}
+.list{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.lh,.row{display:grid;grid-template-columns:52px 1fr 110px 160px 130px;align-items:center;gap:8px;padding:8px 14px}
+.lh{font-size:12px;color:var(--mut);background:var(--thbg);text-transform:uppercase;letter-spacing:.04em}
+.row{border-top:1px solid var(--line);cursor:pointer}.row:hover{background:var(--hov)}
+.nm{word-break:break-all;color:var(--fg);font-weight:500}.c-sz,.c-dt{color:var(--mut);font-size:13px}.c-ac{text-align:right;font-size:13px;white-space:nowrap}
+.danger{color:#e4572e}
+.th{position:relative;background:var(--thbg);display:flex;align-items:center;justify-content:center;overflow:hidden}
+.th.s{width:40px;height:40px;border-radius:8px;font-size:20px}
+.th.g{aspect-ratio:1/1;font-size:54px}
+.th img{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover}
+.pl{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.6);color:#fff;border-radius:50%;width:30px;height:30px;line-height:30px;text-align:center;font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:14px}
+.card{display:block;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;color:var(--fg);cursor:pointer}
+.card:hover{box-shadow:0 4px 14px rgba(0,0,0,.18);text-decoration:none;transform:translateY(-1px)}
+.cn{padding:8px 10px 0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cm{padding:0 10px 8px;font-size:12px;color:var(--mut)}
+.lb{position:fixed;inset:0;background:rgba(5,8,12,.94);z-index:50;display:flex;flex-direction:column}
+.lbt{display:flex;gap:12px;align-items:center;padding:10px 16px;color:#fff;background:rgba(0,0,0,.4)}
+.lbt #lbTitle{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}.lbt .btn{background:rgba(255,255,255,.12);border-color:transparent;color:#fff}
+.stage{flex:1;display:flex;align-items:center;justify-content:center;overflow:auto;padding:8px}
+.stage img{max-width:96vw;max-height:calc(100vh - 80px);object-fit:contain;cursor:zoom-in}
+.stage img.full{max-width:none;max-height:none;cursor:zoom-out}
+.stage video{max-width:96vw;max-height:calc(100vh - 80px);background:#000;outline:none}
+.stage .msg{color:#fff;text-align:center;padding:24px}
+.nv{position:absolute;top:50%;transform:translateY(-50%);background:rgba(255,255,255,.14);color:#fff;border:0;width:48px;height:72px;font-size:26px;cursor:pointer;border-radius:10px}
+.nv:hover{background:rgba(255,255,255,.28)}.nv.l{left:10px}.nv.r{right:10px}
+.meta{display:none;color:var(--mut);font-size:12px}.nmw{min-width:0}.c-ac a{display:inline-block}.c-ac i{font-style:normal}
+@media(max-width:1024px){main{padding:14px 16px}.lh,.row{grid-template-columns:52px 1fr 100px 140px 110px}}
+@media(max-width:760px){main{padding:10px}header{padding:10px 14px}
+.lh{display:none}.row{grid-template-columns:48px 1fr auto;padding:8px 10px}
+.c-sz,.c-dt{display:none}.meta{display:block}
+.c-ac b{display:none}.c-ac a{padding:8px 10px;font-size:18px}
+.grid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}
+.ctl{width:100%}.ctl input[type=search]{flex:1 1 100%;min-width:0}
+.lbt{padding:8px 10px;gap:8px}.nv{width:40px;height:60px}}
+@media(hover:none){.drop{display:none}}
 </style></head><body>
-<header><div class="brand">TABFile</div><div class="sub">by NOOR IRFAN</div></header>
+<header><span class="lg">&#128193;</span><div><div class="brand">TABFile</div><div class="sub">by NOOR IRFAN</div></div></header>
 <main>$body</main>
 <script>
 $script
+</script></body></html>"""
+
+    private val SKELETON = """<div class="bar">
+  <nav id="crumbs" class="crumbs"></nav>
+  <div class="ctl">
+    <input id="q" type="search" placeholder="Cari di folder ini">
+    <select id="sort"><option value="name">Nama</option><option value="date">Terbaru</option><option value="size">Ukuran</option><option value="type">Jenis</option></select>
+    <div class="seg"><button id="vList" title="Daftar">&#9776;</button><button id="vGrid" title="Kotak">&#9638;</button></div>
+    <a id="zipBtn" class="btn" href="#">&#11015; ZIP</a>
+    <label class="btn w">Unggah<input id="file" type="file" multiple hidden></label>
+    <button id="mk" class="btn w">Folder baru</button>
+  </div>
+</div>
+<div id="drop" class="drop w">Seret file ke sini untuk mengunggah</div>
+<div id="prog" class="mut"></div>
+<div id="view"></div>
+<div id="empty" class="mut c" hidden>Tidak ada item</div>
+<div id="count" class="mut c"></div>
+<div id="lb" class="lb" hidden>
+  <div class="lbt"><span id="lbTitle"></span><span id="lbCnt"></span><a id="lbDl" class="btn" href="#">Unduh</a><button id="lbX" class="btn">&#10005;</button></div>
+  <button class="nv l" id="lbP">&#10094;</button><button class="nv r" id="lbN">&#10095;</button>
+  <div id="lbStage" class="stage"></div>
+</div>"""
+
+    private val APP_JS = """
+var VIS=[];var S={sort:'name',view:'list',q:''};
+try{S.sort=localStorage.getItem('tf_sort')||'name';S.view=localStorage.getItem('tf_view')||'list';}catch(e){}
 function enc(s){return encodeURIComponent(s);}
-function reload(){location.reload();}
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function fmtSize(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB';}
+function z2(x){return x<10?'0'+x:''+x;}
+function fmtDate(t){var d=new Date(t);return z2(d.getDate())+'/'+z2(d.getMonth()+1)+'/'+d.getFullYear()+' '+z2(d.getHours())+':'+z2(d.getMinutes());}
+var ICON={dir:'\uD83D\uDCC1',img:'\uD83D\uDDBC',vid:'\uD83C\uDFAC',aud:'\uD83C\uDFB5',arc:'\uD83D\uDCE6',pdf:'\uD83D\uDCD5',txt:'\uD83D\uDCDD',oth:'\uD83D\uDCC4'};
+function visible(){
+  var q=S.q.toLowerCase();
+  var a=ITEMS.filter(function(it){return !q||it.n.toLowerCase().indexOf(q)>=0;});
+  a.sort(function(x,y){
+    if(x.d!==y.d)return x.d?-1:1;
+    var r=0;
+    if(S.sort==='date')r=y.t-x.t;
+    else if(S.sort==='size')r=y.s-x.s;
+    else if(S.sort==='type')r=(x.k<y.k?-1:(x.k>y.k?1:0));
+    if(r===0)r=x.n.toLowerCase().localeCompare(y.n.toLowerCase());
+    return r;
+  });
+  return a;
+}
+function href(it){return it.d?('/?p='+enc(it.p)):('/dl?p='+enc(it.p)+'&amp;inline=1');}
+function thumb(it,size){
+  var h='<span>'+ICON[it.k]+'</span>';
+  if(it.k==='img'||it.k==='vid'){
+    h+='<img loading="lazy" src="/thumb?p='+enc(it.p)+'&amp;s='+size+'" onerror="this.style.display=\'none\'">';
+    if(it.k==='vid'&&size>100)h+='<i class="pl">&#9654;</i>';
+  }
+  return h;
+}
+function acts(it){
+  var s='';
+  if(it.d)s+='<a data-act="zip" title="Unduh ZIP" href="/zip?p='+enc(it.p)+'"><i>&#11015;</i><b> ZIP</b></a>';
+  else s+='<a data-act="dl" title="Unduh" href="/dl?p='+enc(it.p)+'"><i>&#11015;</i><b> Unduh</b></a>';
+  if(CAN_WRITE)s+=' <a data-act="del" title="Hapus" href="#" class="danger" data-p="'+esc(it.p)+'" data-n="'+esc(it.n)+'"><i>&#128465;</i><b> Hapus</b></a>';
+  return s;
+}
+function render(){
+  VIS=visible();var h='';
+  if(S.view==='grid'){
+    h='<div class="grid">';
+    VIS.forEach(function(it,i){
+      h+='<a class="card" data-i="'+i+'" href="'+href(it)+'" title="'+esc(it.n)+'"><div class="th g">'+thumb(it,280)+'</div><div class="cn">'+esc(it.n)+'</div><div class="cm">'+(it.d?'Folder':fmtSize(it.s))+'</div></a>';
+    });
+    h+='</div>';
+  }else{
+    h='<div class="list"><div class="lh"><span></span><span>Nama</span><span class="c-sz">Ukuran</span><span class="c-dt">Diubah</span><span class="c-ac"></span></div>';
+    VIS.forEach(function(it,i){
+      h+='<div class="row" data-i="'+i+'"><div class="th s">'+thumb(it,96)+'</div><div class="nmw"><a class="nm" href="'+href(it)+'">'+esc(it.n)+'</a><span class="meta">'+(it.d?'Folder':fmtSize(it.s))+' &bull; '+fmtDate(it.t)+'</span></div><span class="c-sz">'+(it.d?'':fmtSize(it.s))+'</span><span class="c-dt">'+fmtDate(it.t)+'</span><span class="c-ac">'+acts(it)+'</span></div>';
+    });
+    h+='</div>';
+  }
+  document.getElementById('view').innerHTML=h;
+  document.getElementById('empty').hidden=VIS.length>0;
+  document.getElementById('count').textContent=VIS.length+' item';
+  document.getElementById('vList').className=S.view==='list'?'on':'';
+  document.getElementById('vGrid').className=S.view==='grid'?'on':'';
+}
+function isMedia(it){return it.k==='img'||it.k==='vid'||it.k==='aud';}
+document.getElementById('view').addEventListener('click',function(e){
+  var act=e.target.closest('[data-act]');
+  if(act){if(act.getAttribute('data-act')==='del'){e.preventDefault();delItem(act);}return;}
+  var el=e.target.closest('[data-i]');if(!el)return;
+  var it=VIS[parseInt(el.getAttribute('data-i'),10)];
+  if(isMedia(it)){e.preventDefault();openLB(it);}
+  else if(!e.target.closest('a')){if(it.d)location.href=href(it);else window.open(href(it),'_blank');}
+});
+/* ---- Lightbox (gambar / video / audio) ---- */
+var LB={list:[],i:0};
+function lbEl(id){return document.getElementById(id);}
+function openLB(it){LB.list=VIS.filter(isMedia);LB.i=LB.list.indexOf(it);lbEl('lb').hidden=false;document.body.style.overflow='hidden';showLB();}
+function stopMedia(){var st=lbEl('lbStage');var m=st.querySelector('video,audio');if(m){m.pause();m.removeAttribute('src');m.load();}st.innerHTML='';}
+function closeLB(){stopMedia();lbEl('lb').hidden=true;document.body.style.overflow='';}
+function showLB(){
+  var it=LB.list[LB.i];if(!it)return;stopMedia();
+  var st=lbEl('lbStage');
+  var src='/dl?p='+enc(it.p)+'&inline=1';
+  var dl='/dl?p='+enc(it.p);
+  lbEl('lbTitle').textContent=it.n;
+  lbEl('lbCnt').textContent=(LB.i+1)+' / '+LB.list.length;
+  lbEl('lbDl').href=dl;
+  function fail(){st.innerHTML='<div class="msg">Browser ini tidak bisa menampilkan file ini.<br><br><a class="btn" href="'+dl+'">Unduh file</a></div>';}
+  if(it.k==='img'){
+    var nat=/\.(jpe?g|jfif|png|gif|webp|bmp|svg|ico|avif)$/i.test(it.n);
+    var img=new Image();img.alt=it.n;
+    img.src=nat?src:('/view?p='+enc(it.p)+'&w=2400');
+    img.onclick=function(){img.classList.toggle('full');};
+    img.onerror=fail;st.appendChild(img);
+  }else if(it.k==='vid'){
+    var v=document.createElement('video');v.controls=true;v.autoplay=true;v.src=src;v.onerror=fail;st.appendChild(v);
+  }else{
+    var a=document.createElement('audio');a.controls=true;a.autoplay=true;a.src=src;a.onerror=fail;st.appendChild(a);
+  }
+}
+function navLB(d){if(!LB.list.length)return;LB.i=(LB.i+d+LB.list.length)%LB.list.length;showLB();}
+lbEl('lbX').onclick=closeLB;lbEl('lbP').onclick=function(){navLB(-1);};lbEl('lbN').onclick=function(){navLB(1);};
+document.addEventListener('keydown',function(e){
+  if(lbEl('lb').hidden)return;
+  if(e.key==='Escape')closeLB();else if(e.key==='ArrowLeft')navLB(-1);else if(e.key==='ArrowRight')navLB(1);
+});
+(function(){var x0=null;var st=lbEl('lbStage');
+  st.addEventListener('touchstart',function(e){x0=e.touches[0].clientX;},{passive:true});
+  st.addEventListener('touchend',function(e){if(x0===null)return;var dx=e.changedTouches[0].clientX-x0;x0=null;if(Math.abs(dx)>70)navLB(dx<0?1:-1);},{passive:true});
+  st.addEventListener('click',function(e){if(e.target===st)closeLB();});
+})();
+/* ---- Unggah / folder baru / hapus ---- */
 function uploadFiles(files){
   if(!CAN_WRITE){alert('Unggah tidak diizinkan');return;}
-  var list=Array.prototype.slice.call(files);var i=0;var box=document.getElementById('prog');
+  var list=Array.prototype.slice.call(files);var i=0;var box=lbEl('prog');
   function next(){
-    if(i>=list.length){box.textContent='Selesai';setTimeout(reload,600);return;}
+    if(i>=list.length){box.textContent='Selesai';setTimeout(function(){location.reload();},600);return;}
     var f=list[i];var x=new XMLHttpRequest();
     x.open('PUT','/up?p='+enc(CUR)+'&name='+enc(f.name));
     x.setRequestHeader('X-TabFile','1');
-    x.upload.onprogress=function(e){if(e.lengthComputable){box.textContent='Mengunggah '+(i+1)+'/'+list.length+' '+f.name+' '+Math.round(e.loaded*100/e.total)+'%';}};
+    x.upload.onprogress=function(e){if(e.lengthComputable){box.textContent='Mengunggah '+(i+1)+'/'+list.length+'  '+f.name+'  '+Math.round(e.loaded*100/e.total)+'%';}};
     x.onload=function(){if(x.status!==200){box.textContent='Gagal: '+f.name+' ('+x.status+')';}i++;next();};
     x.onerror=function(){box.textContent='Koneksi terputus';};
     x.send(f);
@@ -416,19 +592,30 @@ function uploadFiles(files){
 }
 function post(url){
   var x=new XMLHttpRequest();x.open('POST',url);x.setRequestHeader('X-TabFile','1');
-  x.onload=function(){if(x.status===200){reload();}else{alert('Gagal: '+x.responseText);}};x.send();
+  x.onload=function(){if(x.status===200){location.reload();}else{alert('Gagal: '+x.responseText);}};x.send();
 }
-function mkdir(){var n=prompt('Nama folder baru');if(!n)return;post('/mkdir?p='+enc(CUR)+'&name='+enc(n));}
-function del(el){var n=el.getAttribute('data-n');if(!confirm('Hapus "'+n+'"?'))return;post('/del?p='+enc(el.getAttribute('data-p')));}
-var d=document.getElementById('drop');
-if(d){
-  d.addEventListener('dragover',function(e){e.preventDefault();d.className='drop on';});
-  d.addEventListener('dragleave',function(){d.className='drop';});
-  d.addEventListener('drop',function(e){e.preventDefault();d.className='drop';uploadFiles(e.dataTransfer.files);});
-}
-</script></body></html>"""
+function delItem(el){var n=el.getAttribute('data-n');if(!confirm('Hapus "'+n+'"?'))return;post('/del?p='+enc(el.getAttribute('data-p')));}
+lbEl('mk').onclick=function(){var n=prompt('Nama folder baru');if(!n)return;post('/mkdir?p='+enc(CUR)+'&name='+enc(n));};
+lbEl('file').onchange=function(){uploadFiles(this.files);};
+var dz=lbEl('drop');
+dz.addEventListener('dragover',function(e){e.preventDefault();dz.className='drop w on';});
+dz.addEventListener('dragleave',function(){dz.className='drop w';});
+dz.addEventListener('drop',function(e){e.preventDefault();dz.className='drop w';uploadFiles(e.dataTransfer.files);});
+/* ---- Inisialisasi ---- */
+if(!CAN_WRITE){var ws=document.querySelectorAll('.w');for(var wi=0;wi<ws.length;wi++)ws[wi].style.display='none';}
+lbEl('zipBtn').href='/zip?p='+enc(CUR);
+(function(){var h='<a href="/">'+esc(ROOT)+'</a>';var acc='';
+  CUR.split('/').filter(Boolean).forEach(function(s){acc=acc?acc+'/'+s:s;h+=' <span>/</span> <a href="/?p='+enc(acc)+'">'+esc(s)+'</a>';});
+  lbEl('crumbs').innerHTML=h;document.title='TABFile - '+(CUR||ROOT);})();
+lbEl('q').oninput=function(){S.q=this.value;render();};
+var sel=lbEl('sort');sel.value=S.sort;
+sel.onchange=function(){S.sort=this.value;try{localStorage.setItem('tf_sort',S.sort);}catch(e){}render();};
+lbEl('vList').onclick=function(){S.view='list';try{localStorage.setItem('tf_view','list');}catch(e){}render();};
+lbEl('vGrid').onclick=function(){S.view='grid';try{localStorage.setItem('tf_view','grid');}catch(e){}render();};
+render();
+"""
 
-    // ---------------- Unduh ----------------
+    // ---------------- Unduh / pratinjau ----------------
 
     private fun download(r: Req, out: OutputStream, rel: String) {
         val f = resolve(rel)
@@ -458,8 +645,8 @@ if(d){
             }
         }
         val mime = mimeOf(f)
-        // Hanya tipe aman yang boleh dibuka langsung di browser; HTML/SVG/JS selalu diunduh.
-        val safeInline = mime.startsWith("image/") && mime != "image/svg+xml" || mime.startsWith("video/") ||
+        // Hanya tipe aman yang boleh dibuka langsung di browser; HTML/JS selalu diunduh.
+        val safeInline = (mime.startsWith("image/") && mime != "image/svg+xml") || mime.startsWith("video/") ||
             mime.startsWith("audio/") || mime == "application/pdf" || mime == "text/plain"
         val inline = r.query["inline"] == "1" && safeInline
         val h = LinkedHashMap<String, String>()
@@ -479,9 +666,37 @@ if(d){
                 val n = raf.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
                 if (n < 0) break
                 out.write(buf, 0, n)
+                bytesOut.addAndGet(n.toLong())
                 left -= n
             }
         }
+    }
+
+    private fun thumb(r: Req, out: OutputStream, rel: String) {
+        val f = resolve(rel)
+        if (f == null || !f.isFile || !(Media.isImage(f) || Media.isVideo(f))) {
+            sendBytes(out, 404, "text/plain", "Tidak ada".toByteArray()); return
+        }
+        val s = (r.query["s"]?.toIntOrNull() ?: 240).coerceIn(64, 512)
+        val bytes = try {
+            thumbSem.acquire()
+            try { Thumbs.jpegThumb(f, s) } catch (e: Throwable) { null } finally { thumbSem.release() }
+        } catch (e: InterruptedException) { null }
+        if (bytes == null) sendBytes(out, 404, "text/plain", "Tidak ada".toByteArray())
+        else sendBytes(out, 200, "image/jpeg", bytes, mapOf("Cache-Control" to "private, max-age=300"))
+    }
+
+    /** Gambar diperkecil jadi JPEG (untuk HEIC/TIFF/DNG yang tidak bisa dibuka browser). */
+    private fun view(r: Req, out: OutputStream, rel: String) {
+        val f = resolve(rel)
+        if (f == null || !f.isFile || !Media.isImage(f)) { sendBytes(out, 404, "text/plain", "Tidak ada".toByteArray()); return }
+        val w = (r.query["w"]?.toIntOrNull() ?: 2000).coerceIn(256, 4096)
+        val bytes = try {
+            thumbSem.acquire()
+            try { Thumbs.fitJpeg(f, w) } catch (e: Throwable) { null } finally { thumbSem.release() }
+        } catch (e: InterruptedException) { null }
+        if (bytes == null) sendBytes(out, 404, "text/plain", "Tidak bisa diproses".toByteArray())
+        else sendBytes(out, 200, "image/jpeg", bytes, mapOf("Cache-Control" to "private, max-age=300"))
     }
 
     private fun zip(out: OutputStream, rel: String) {
@@ -542,6 +757,7 @@ if(d){
                     val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
                     if (n < 0) throw EOFException()
                     fos.write(buf, 0, n)
+                    bytesIn.addAndGet(n.toLong())
                     left -= n
                 }
             }
