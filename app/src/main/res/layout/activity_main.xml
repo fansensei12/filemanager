@@ -21,6 +21,10 @@
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="by NOOR IRFAN"
                 android:textColor="#B8C7DD" android:textSize="11sp" />
         </LinearLayout>
+        <ImageButton android:id="@+id/btnLock" android:layout_width="44dp" android:layout_height="44dp"
+            android:src="@drawable/ic_lock" android:tint="#FFFFFF" android:padding="12dp"
+            android:contentDescription="Pengaturan kunci / PIN" android:scaleType="fitCenter"
+            android:background="?attr/selectableItemBackgroundBorderless" />
         <ImageButton android:id="@+id/btnInfo" android:layout_width="44dp" android:layout_height="44dp"
             android:src="@drawable/ic_info" android:tint="#FFFFFF" android:padding="12dp"
             android:contentDescription="Tentang TABFile" android:scaleType="fitCenter"
@@ -111,6 +115,12 @@
                 <TextView android:id="@+id/btnHide" style="@style/Chip"
                     android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp"
                     android:text="Sembunyikan" android:drawableStart="@drawable/ic_visibility_off" />
+                <TextView android:id="@+id/btnLockItem" style="@style/Chip"
+                    android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp"
+                    android:text="Kunci" android:drawableStart="@drawable/ic_lock" />
+                <TextView android:id="@+id/btnEdit" style="@style/Chip"
+                    android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp"
+                    android:text="Edit teks" android:drawableStart="@drawable/ic_file" />
                 <TextView android:id="@+id/btnAll" style="@style/Chip"
                     android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="8dp"
                     android:text="Pilih semua" android:drawableStart="@drawable/ic_check_box" />

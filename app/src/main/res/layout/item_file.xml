@@ -16,6 +16,9 @@
             <TextView android:id="@+id/sub" android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:textSize="12sp" android:textColor="#6B7889" android:singleLine="true" android:visibility="gone" />
         </LinearLayout>
+        <ImageView android:id="@+id/lock" android:layout_width="16dp" android:layout_height="16dp"
+            android:layout_marginEnd="8dp" android:src="@drawable/ic_lock" android:tint="#E4572E"
+            android:visibility="gone" />
         <TextView android:id="@+id/date" android:layout_width="150dp" android:layout_height="wrap_content"
             android:textSize="13sp" android:textColor="#5F6B7A" android:singleLine="true" />
         <TextView android:id="@+id/type" android:layout_width="110dp" android:layout_height="wrap_content"

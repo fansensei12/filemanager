@@ -51,3 +51,8 @@ Panel kiri menampilkan kartu penyimpanan (terpakai / total / tersedia + bar warn
 - **Indeks kategori (cache)**: semua kategori dibangun dari sekali pindai dan disimpan (memori + file cache), jadi membuka Dokumen/Gambar/dll. instan. Segar otomatis di latar belakang bila sudah >5 menit atau ada perubahan; tombol muat ulang memindai ulang. Kategori baru: **Terbaru** (7 hari terakhir) dan **Besar** (>100 MB).
 - **File tersembunyi**: ikon mata di bar path untuk menampilkan/menyembunyikan file berawalan titik. Tombol **Sembunyikan/Munculkan** menambah/menghapus titik di depan nama item terpilih.
 - **Tentang**: ketuk judul "TABFile" atau ikon info — TABFile by NOOR IRFAN.
+
+## Kunci (PIN), HTML, ikon jenis file
+- **Kunci**: pilih item → **Kunci** (pertama kali membuat PIN 4–8 angka). Item terkunci bertanda gembok; membuka, menyalin, memindah, membagikan, menghapus, mengganti nama, menyeret, dll. meminta PIN (sesi terbuka 5 menit). **Buka kunci** juga butuh PIN. Ikon gembok di bar atas: kunci sesi sekarang / ubah PIN. 5× salah → tunggu 30 detik. Catatan: ini kunci di dalam TABFile, file tidak dienkripsi.
+- **HTML**: ketuk file .html/.htm → pilihan browser. Untuk mengedit: pilih file → **Edit teks**; di editor ada tombol **Browser** untuk pratinjau.
+- **Ikon**: Word, Excel, PowerPoint, PDF, HTML, teks punya ikon sendiri; kolom Jenis menampilkan nama jenisnya.

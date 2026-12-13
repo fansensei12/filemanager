@@ -23,26 +23,40 @@ class FileAdapter(
 
     private var items: List<File> = emptyList()
     val selected = linkedSetOf<File>()
-    var showPath = false   // mode daftar hasil: tampilkan folder asal di bawah nama
+    var showPath = false                      // mode daftar hasil: tampilkan folder asal di bawah nama
+    var isLocked: (File) -> Boolean = { false } // lencana gembok
     private val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
 
-    private class Kind(val label: String, val icon: Int, val fg: Int, val bg: Int)
+    private class Kind(val label: String, val icon: Int, val fg: Int, val bg: Int, val colored: Boolean = false)
 
     private val imageExt = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "svg")
     private val videoExt = setOf("mp4", "mkv", "avi", "mov", "webm", "3gp", "flv")
     private val audioExt = setOf("mp3", "wav", "ogg", "m4a", "flac", "aac", "opus")
+    private val wordExt = setOf("doc", "docx", "odt", "rtf")
+    private val sheetExt = setOf("xls", "xlsx", "ods", "csv", "tsv")
+    private val slideExt = setOf("ppt", "pptx", "odp")
+    private val htmlExt = setOf("html", "htm")
+    private val textExt = setOf("txt", "md", "log", "json", "xml", "ini", "conf", "yml", "yaml", "properties",
+        "css", "js", "kt", "java", "py", "sh", "gradle", "c", "cpp", "h", "sql")
+
+    private fun colored(label: String, icon: Int) = Kind(label, icon, 0, 0, true)
 
     private fun kindOf(f: File): Kind {
         if (f.isDirectory) return Kind("Folder", R.drawable.ic_folder, 0xFFF5A800.toInt(), 0xFFFFF4D6.toInt())
         val e = f.extension.lowercase()
         val label = if (e.isEmpty()) "Berkas" else "Berkas " + e.uppercase()
         return when {
+            e in wordExt -> colored("Dokumen Word", R.drawable.ic_word)
+            e in sheetExt -> colored(if (e == "csv" || e == "tsv") "Berkas CSV" else "Lembar Excel", R.drawable.ic_excel)
+            e in slideExt -> colored("Presentasi PowerPoint", R.drawable.ic_ppt)
+            e == "pdf" -> colored("Dokumen PDF", R.drawable.ic_pdf)
+            e in htmlExt -> colored("Halaman HTML", R.drawable.ic_html)
+            e in textExt -> colored("Dokumen teks", R.drawable.ic_text)
             e in imageExt -> Kind(label, R.drawable.ic_image, 0xFF2E9E5B.toInt(), 0xFFE3F5EA.toInt())
             e in videoExt -> Kind(label, R.drawable.ic_video, 0xFFE4572E.toInt(), 0xFFFDE8E2.toInt())
             e in audioExt -> Kind(label, R.drawable.ic_audio, 0xFF8E44AD.toInt(), 0xFFF1E5F7.toInt())
+            e == "apk" -> Kind("Aplikasi Android", R.drawable.ic_file, 0xFF2E7D32.toInt(), 0xFFE3F1E4.toInt())
             Archives.isArchive(f) -> Kind(label, R.drawable.ic_archive, 0xFF8D6E63.toInt(), 0xFFF0E8E4.toInt())
-            e == "apk" -> Kind(label, R.drawable.ic_file, 0xFF2E7D32.toInt(), 0xFFE3F1E4.toInt())
-            e == "pdf" -> Kind(label, R.drawable.ic_file, 0xFFD32F2F.toInt(), 0xFFFDE7E7.toInt())
             else -> Kind(label, R.drawable.ic_file, 0xFF546E7A.toInt(), 0xFFE8EDF1.toInt())
         }
     }
@@ -55,6 +69,7 @@ class FileAdapter(
         val type: TextView = v.findViewById(R.id.type)
         val size: TextView = v.findViewById(R.id.size)
         val sub: TextView = v.findViewById(R.id.sub)
+        val lock: ImageView = v.findViewById(R.id.lock)
     }
 
     fun submit(list: List<File>) {
@@ -81,10 +96,23 @@ class FileAdapter(
         val f = items[pos]
         val k = kindOf(f)
         val isSel = f in selected
+        val d = h.itemView.resources.displayMetrics.density
         h.name.text = f.name
+        if (k.colored) {
+            // Ikon penuh-warna (Word/Excel/PowerPoint/PDF/HTML/teks)
+            h.icon.clearColorFilter()
+            h.icon.background = null
+            val p = (2 * d).toInt()
+            h.icon.setPadding(p, p, p, p)
+        } else {
+            h.icon.setColorFilter(k.fg)
+            h.icon.setBackgroundResource(R.drawable.bg_icon_tile)
+            h.icon.backgroundTintList = ColorStateList.valueOf(k.bg)
+            val p = (7 * d).toInt()
+            h.icon.setPadding(p, p, p, p)
+        }
         h.icon.setImageResource(k.icon)
-        h.icon.setColorFilter(k.fg)
-        h.icon.backgroundTintList = ColorStateList.valueOf(k.bg)
+        h.lock.visibility = if (isLocked(f)) View.VISIBLE else View.GONE
         h.date.text = fmt.format(Date(f.lastModified()))
         h.type.text = k.label
         // Layar HP: kolom tanggal/jenis disembunyikan, tanggal tampil di bawah nama

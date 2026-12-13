@@ -1,5 +1,6 @@
 package com.tabfiles
 
+import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -14,6 +15,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import java.io.File
 
 /** Editor teks sederhana (mirip Notepad). */
@@ -65,6 +67,20 @@ class EditorActivity : AppCompatActivity() {
             visibility = if (readOnly) android.view.View.GONE else android.view.View.VISIBLE
         }
         bar.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        val isHtml = file.extension.lowercase() in setOf("html", "htm")
+        val btnView = TextView(this).apply {
+            text = "Browser"
+            setTextColor(0xFFFFFFFF.toInt()); textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(14), 0, dp(14), 0)
+            background = GradientDrawable().apply { setColor(0x33FFFFFF); cornerRadius = dp(8).toFloat() }
+            setOnClickListener { if (!readOnly) saveFile(); openInBrowser() }
+            visibility = if (isHtml) android.view.View.VISIBLE else android.view.View.GONE
+        }
+        val lpView = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36))
+        lpView.marginEnd = dp(8)
+        bar.addView(btnView, lpView)
         bar.addView(btnSave, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
 
         edit = EditText(this).apply {
@@ -97,6 +113,15 @@ class EditorActivity : AppCompatActivity() {
                     .setNeutralButton("Batal", null).show()
             }
         })
+    }
+
+    /** Pratinjau HTML: tampilkan pilihan browser. */
+    private fun openInBrowser() {
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "text/html")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try { startActivity(Intent.createChooser(i, "Buka dengan browser")) }
+        catch (e: Exception) { Toast.makeText(this, "Tidak ada browser terpasang", Toast.LENGTH_LONG).show() }
     }
 
     private fun saveFile(): Boolean = try {

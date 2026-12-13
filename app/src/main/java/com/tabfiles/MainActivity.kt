@@ -71,6 +71,12 @@ class MainActivity : AppCompatActivity() {
     private val categoryViews = mutableListOf<View>()
     private lateinit var btnZip: TextView
     private lateinit var btnHide: TextView
+    private lateinit var btnLockItem: TextView
+    private lateinit var btnEdit: TextView
+    private val lockedSet = java.util.concurrent.CopyOnWriteArraySet<String>()
+    private var unlockedUntil = 0L
+    private var pinFails = 0
+    private var pinBlockedUntil = 0L
     private var showHidden = false
     private var scanning = false
     private var catIndex: List<List<File>>? = null   // cache indeks kategori
@@ -127,6 +133,8 @@ class MainActivity : AppCompatActivity() {
         btnShare = findViewById(R.id.btnShare)
         btnZip = findViewById(R.id.btnZip)
         btnHide = findViewById(R.id.btnHide)
+        btnLockItem = findViewById(R.id.btnLockItem)
+        btnEdit = findViewById(R.id.btnEdit)
         btnDelete = findViewById(R.id.btnDelete)
         btnExtract = findViewById(R.id.btnExtract)
         btnRename = findViewById(R.id.btnRename)
@@ -140,6 +148,7 @@ class MainActivity : AppCompatActivity() {
         }.start()
 
         showHidden = prefs.getBoolean("showHidden", false)
+        lockedSet.addAll(prefs.getStringSet("locked", emptySet()) ?: emptySet())
         Thread { loadIndexFromDisk() }.start()
 
         tabs.add(Tab(root))
@@ -154,6 +163,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         adapter = FileAdapter(::openItem, ::updateStatus, ::startDrag, compact)
+        adapter.isLocked = { f -> isLocked(f) }
         findViewById<RecyclerView>(R.id.list).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = this@MainActivity.adapter
@@ -163,22 +173,25 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnSearch).setOnClickListener { searchDialog() }
         findViewById<View>(R.id.btnSort).setOnClickListener { sortDialog() }
         findViewById<View>(R.id.btnNewText).setOnClickListener { newTextFile() }
-        btnZip.setOnClickListener { zipSelected() }
-        btnHide.setOnClickListener { toggleHideSelected() }
+        btnZip.setOnClickListener { guarded { zipSelected() } }
+        btnHide.setOnClickListener { guarded { toggleHideSelected() } }
+        btnLockItem.setOnClickListener { toggleLockSelected() }
+        btnEdit.setOnClickListener { guarded { adapter.selected.firstOrNull()?.let { openEditor(it) } } }
+        findViewById<View>(R.id.btnLock).setOnClickListener { lockMenu() }
         findViewById<View>(R.id.btnHidden).setOnClickListener { toggleHidden() }
         findViewById<View>(R.id.btnInfo).setOnClickListener { showAbout() }
         findViewById<View>(R.id.titleBox).setOnClickListener { showAbout() }
         updateHiddenIcon()
         findViewById<View>(R.id.btnAll).setOnClickListener { adapter.selectAll() }
         btnNone.setOnClickListener { adapter.clearSelection() }
-        btnCopy.setOnClickListener { copySelected(false) }
-        btnCut.setOnClickListener { copySelected(true) }
+        btnCopy.setOnClickListener { guarded { copySelected(false) } }
+        btnCut.setOnClickListener { guarded { copySelected(true) } }
         btnPaste.setOnClickListener { pasteHere() }
-        btnShare.setOnClickListener { shareSelected() }
-        btnDelete.setOnClickListener { deleteSelected() }
+        btnShare.setOnClickListener { guarded { shareSelected() } }
+        btnDelete.setOnClickListener { guarded { deleteSelected() } }
         findViewById<View>(R.id.btnNewFolder).setOnClickListener { newFolder() }
-        btnExtract.setOnClickListener { extractSelected() }
-        btnRename.setOnClickListener { renameSelected() }
+        btnExtract.setOnClickListener { guarded { extractSelected() } }
+        btnRename.setOnClickListener { guarded { renameSelected() } }
 
         sidebar = findViewById(R.id.sidebar)
         divider = findViewById(R.id.divider)
@@ -196,7 +209,7 @@ class MainActivity : AppCompatActivity() {
             val v = layoutInflater.inflate(R.layout.item_place, placesBox, false)
             v.findViewById<TextView>(R.id.placeLabel).text = label
             v.findViewById<ImageView>(R.id.placeIcon).setImageResource(icon)
-            v.setOnClickListener { load(dir); if (compact) setSidebarVisible(false) }
+            v.setOnClickListener { openDir(dir); if (compact) setSidebarVisible(false) }
             // Tekan lama lokasi = buka di tab baru
             v.setOnLongClickListener { openInNewTab(dir); true }
             attachDropTarget(v) { dir }
@@ -464,13 +477,145 @@ class MainActivity : AppCompatActivity() {
             if (newName.isEmpty()) continue
             val t = File(f.parentFile, newName)
             if (t.exists()) { failed++; continue }
-            if (f.renameTo(t)) { n++; virtualFiles = virtualFiles.map { if (it == f) t else it } } else failed++
+            if (f.renameTo(t)) { n++; relock(f.path, t.path); virtualFiles = virtualFiles.map { if (it == f) t else it } } else failed++
         }
         refreshAfterChange()
         var msg = "$n item " + (if (unhide) "dimunculkan" else "disembunyikan")
         if (failed > 0) msg += ", $failed gagal"
         if (!unhide && !showHidden) msg += ". Tekan ikon mata untuk melihatnya"
         toast(msg)
+    }
+
+    // ---------------- Kunci (PIN) ----------------
+
+    private fun hasPin() = prefs.getString("pin_hash", null) != null
+
+    private fun hashPin(pin: String, salt: String): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        return md.digest((salt + pin).toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun saveLocked() { prefs.edit().putStringSet("locked", HashSet(lockedSet)).apply() }
+
+    private fun isLocked(f: File): Boolean =
+        lockedSet.isNotEmpty() && lockedSet.any { f.path == it || f.path.startsWith("$it/") }
+
+    private fun sessionOpen() = System.currentTimeMillis() < unlockedUntil
+
+    private fun pinInput(h: String): EditText = EditText(this).apply {
+        hint = h
+        inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        setSingleLine()
+    }
+
+    /** Minta PIN (jika perlu) lalu jalankan [action]. Setelah PIN benar, sesi terbuka 5 menit. */
+    private fun requirePin(force: Boolean = false, action: () -> Unit) {
+        if (!hasPin() || (!force && sessionOpen())) { action(); return }
+        val now = System.currentTimeMillis()
+        if (now < pinBlockedUntil) {
+            toast("Terlalu banyak percobaan. Coba lagi " + ((pinBlockedUntil - now) / 1000 + 1) + " detik lagi"); return
+        }
+        val input = pinInput("PIN")
+        AlertDialog.Builder(this).setTitle("Masukkan PIN").setView(input)
+            .setPositiveButton("Buka") { _, _ ->
+                val ok = hashPin(input.text.toString(), prefs.getString("pin_salt", "") ?: "") ==
+                    prefs.getString("pin_hash", "")
+                if (ok) {
+                    pinFails = 0
+                    unlockedUntil = System.currentTimeMillis() + 5 * 60 * 1000L
+                    action()
+                } else {
+                    pinFails++
+                    if (pinFails >= 5) {
+                        pinFails = 0; pinBlockedUntil = System.currentTimeMillis() + 30000L
+                        toast("PIN salah 5 kali. Tunggu 30 detik")
+                    } else toast("PIN salah")
+                }
+            }
+            .setNegativeButton("Batal", null).show()
+    }
+
+    private fun createPin(onDone: () -> Unit) {
+        val p1 = pinInput("PIN baru (4-8 angka)")
+        val p2 = pinInput("Ulangi PIN")
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(p1); addView(p2)
+        }
+        AlertDialog.Builder(this).setTitle("Buat PIN")
+            .setMessage("PIN melindungi akses ke item terkunci lewat aplikasi TABFile. File tidak dienkripsi.")
+            .setView(box)
+            .setPositiveButton("Simpan") { _, _ ->
+                val a = p1.text.toString()
+                val b = p2.text.toString()
+                if (a.length < 4 || a.length > 8) { toast("PIN harus 4-8 angka"); return@setPositiveButton }
+                if (a != b) { toast("PIN tidak sama"); return@setPositiveButton }
+                val salt = java.util.UUID.randomUUID().toString()
+                prefs.edit().putString("pin_salt", salt).putString("pin_hash", hashPin(a, salt)).apply()
+                unlockedUntil = System.currentTimeMillis() + 5 * 60 * 1000L
+                toast("PIN disimpan")
+                onDone()
+            }
+            .setNegativeButton("Batal", null).show()
+    }
+
+    private fun lockMenu() {
+        if (!hasPin()) { createPin { }; return }
+        AlertDialog.Builder(this).setTitle("Kunci")
+            .setItems(arrayOf("Kunci sekarang (akhiri sesi)", "Ubah PIN")) { _, which ->
+                if (which == 0) { unlockedUntil = 0L; toast("Sesi dikunci kembali") }
+                else requirePin(true) { createPin { } }
+            }
+            .setNegativeButton("Tutup", null).show()
+    }
+
+    /** Jalankan [action]; bila ada item terpilih yang terkunci, minta PIN dulu. */
+    private fun guarded(action: () -> Unit) {
+        if (adapter.selected.any { isLocked(it) }) requirePin { action() } else action()
+    }
+
+    private fun toggleLockSelected() {
+        val items = adapter.selected.toList()
+        if (items.isEmpty()) return
+        if (!items.all { lockedSet.contains(it.path) }) {
+            val doLock = {
+                items.forEach { lockedSet.add(it.path) }
+                saveLocked()
+                adapter.clearSelection()
+                toast(items.size.toString() + " item dikunci")
+            }
+            if (!hasPin()) createPin { doLock() } else doLock()
+        } else {
+            requirePin(true) {
+                items.forEach { lockedSet.remove(it.path) }
+                saveLocked()
+                adapter.clearSelection()
+                toast("Kunci dibuka untuk " + items.size + " item")
+            }
+        }
+    }
+
+    /** Perbarui daftar kunci saat item diganti nama / dipindah. */
+    private fun relock(old: String, new: String) {
+        val upd = lockedSet.filter { it == old || it.startsWith("$old/") }
+        if (upd.isEmpty()) return
+        upd.forEach { lockedSet.remove(it); lockedSet.add(new + it.removePrefix(old)) }
+        saveLocked()
+    }
+
+    private fun openDir(dir: File) {
+        if (isLocked(dir)) requirePin { load(dir) } else load(dir)
+    }
+
+    // ---------------- Buka HTML di browser ----------------
+
+    private fun openInBrowser(f: File) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
+        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "text/html")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try { startActivity(Intent.createChooser(intent, "Buka dengan browser")) }
+        catch (e: ActivityNotFoundException) { toast("Tidak ada browser terpasang") }
     }
 
     // ---------------- Tentang ----------------
@@ -621,7 +766,7 @@ class MainActivity : AppCompatActivity() {
                 Formatter.formatFileSize(this, used) + " terpakai dari " + Formatter.formatFileSize(this, total) +
                     "\nTersedia " + Formatter.formatFileSize(this, free)
             v.isActivated = (vol === best)
-            v.setOnClickListener { load(dir); if (compact) setSidebarVisible(false) }
+            v.setOnClickListener { openDir(dir); if (compact) setSidebarVisible(false) }
             storageBox.addView(v)
         }
     }
@@ -729,6 +874,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnNewText).isEnabled = !ro && !virt
         btnZip.isEnabled = mode && !ro && !virt
         btnHide.isEnabled = mode && !ro
+        btnLockItem.isEnabled = mode && !ro
+        btnLockItem.text = if (mode && adapter.selected.all { lockedSet.contains(it.path) }) "Buka kunci" else "Kunci"
+        btnEdit.isEnabled = sel == 1 && isTextFile(adapter.selected.first())
         btnHide.text = if (mode && adapter.selected.all { it.name.startsWith(".") }) "Munculkan" else "Sembunyikan"
         selectionText.text = if (mode) "$sel dipilih" else ""
         btnCopy.isEnabled = mode
@@ -796,7 +944,7 @@ class MainActivity : AppCompatActivity() {
                     val target = uniqueTarget(dest, src)
                     val ok = if (cut) (src.renameTo(target) || (src.copyRecursively(target) && src.deleteRecursively()))
                              else src.copyRecursively(target)
-                    if (ok) n++ else errors.add("${src.name}: gagal")
+                    if (ok) { n++; if (cut) relock(src.path, target.path) } else errors.add("${src.name}: gagal")
                 } catch (e: Throwable) {
                     errors.add("${src.name}: ${e.message ?: e.javaClass.simpleName}")
                 }
@@ -963,6 +1111,8 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         dlg.dismiss()
                         clipFiles = clipFiles.filter { it.exists() }
+                        lockedSet.filter { !File(it).exists() }.forEach { lockedSet.remove(it) }
+                        saveLocked()
                         refreshAfterChange()
                         toast(if (failed.isEmpty()) "$n item dihapus" else "$n dihapus. Gagal: " + failed.joinToString(", "))
                     }
@@ -996,9 +1146,14 @@ class MainActivity : AppCompatActivity() {
         .getMimeTypeFromExtension(f.extension.lowercase()) ?: "application/octet-stream"
 
     private fun openItem(f: File) {
+        if (isLocked(f)) requirePin { openItemChecked(f) } else openItemChecked(f)
+    }
+
+    private fun openItemChecked(f: File) {
         if (f.isDirectory) { load(f); return }
         if (f.extension.equals("apk", ignoreCase = true)) { installApk(f); return }
         if (Archives.isArchive(f)) { openArchive(f); return }
+        if (f.extension.lowercase() in setOf("html", "htm")) { openInBrowser(f); return }
         if (isTextFile(f)) { openEditor(f); return }
         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
         try {
@@ -1012,6 +1167,10 @@ class MainActivity : AppCompatActivity() {
     /** Folder diperluas menjadi seluruh isi file di dalamnya (rekursif), karena aplikasi lain
      *  hanya bisa menerima file lewat content:// URI. */
     private fun startDrag(view: View, items: List<File>) {
+        if (hasPin() && !sessionOpen() && items.any { isLocked(it) }) {
+            requirePin { toast("Terbuka 5 menit. Silakan seret lagi") }
+            return
+        }
         val files = items.flatMap { if (it.isDirectory) it.walkTopDown().filter { f -> f.isFile }.toList() else listOf(it) }
             .distinct().take(500)
         if (files.isEmpty()) {
@@ -1046,7 +1205,7 @@ class MainActivity : AppCompatActivity() {
         val target = File(f.parentFile, newName)
         if (target.exists()) { toast("Nama \"$newName\" sudah ada"); return }
         val perform = {
-            if (f.renameTo(target)) { virtualFiles = virtualFiles.map { if (it == f) target else it }; refreshAfterChange() } else toast("Gagal mengubah nama")
+            if (f.renameTo(target)) { relock(f.path, target.path); virtualFiles = virtualFiles.map { if (it == f) target else it }; refreshAfterChange() } else toast("Gagal mengubah nama")
         }
         if (f.isFile && f.extension != target.extension) {
             AlertDialog.Builder(this).setTitle("Ubah ekstensi?")
