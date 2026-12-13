@@ -33,4 +33,5 @@ dependencies {
     implementation("org.apache.commons:commons-compress:1.26.2")
     implementation("org.tukaani:xz:1.9")
     implementation("com.github.junrar:junrar:7.5.5")
+    implementation("androidx.media3:media3-exoplayer:1.3.1")
 }

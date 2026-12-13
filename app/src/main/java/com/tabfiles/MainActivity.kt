@@ -3,6 +3,7 @@ package com.tabfiles
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ClipDescription
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -27,13 +28,18 @@ import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.CheckBox
 import android.widget.ProgressBar
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.io.File
@@ -73,6 +79,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnHide: TextView
     private lateinit var btnLockItem: TextView
     private lateinit var btnEdit: TextView
+    private lateinit var recycler: RecyclerView
     private val lockedSet = java.util.concurrent.CopyOnWriteArraySet<String>()
     private var unlockedUntil = 0L
     private var pinFails = 0
@@ -86,8 +93,8 @@ class MainActivity : AppCompatActivity() {
 
     private class Cat(val label: String, val icon: Int, val match: (File) -> Boolean)
     private val docExt = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "odt", "ods", "odp", "csv", "md")
-    private val imgExt = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "svg")
-    private val vidExt = setOf("mp4", "mkv", "avi", "mov", "webm", "3gp", "flv")
+    private val imgExt = Media.imageExt
+    private val vidExt = Media.videoExt
     private val audExt = setOf("mp3", "wav", "ogg", "m4a", "flac", "aac", "opus")
     private val categories by lazy {
         listOf(
@@ -164,20 +171,25 @@ class MainActivity : AppCompatActivity() {
 
         adapter = FileAdapter(::openItem, ::updateStatus, ::startDrag, compact)
         adapter.isLocked = { f -> isLocked(f) }
-        findViewById<RecyclerView>(R.id.list).apply {
-            layoutManager = LinearLayoutManager(this@MainActivity)
-            adapter = this@MainActivity.adapter
+        recycler = findViewById(R.id.list)
+        recycler.layoutManager = LinearLayoutManager(this)
+        recycler.adapter = adapter
+        recycler.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft) updateSpan()
         }
         findViewById<View>(R.id.btnUp).setOnClickListener { goUp() }
         findViewById<View>(R.id.btnRefresh).setOnClickListener { refreshButton() }
         findViewById<View>(R.id.btnSearch).setOnClickListener { searchDialog() }
         findViewById<View>(R.id.btnSort).setOnClickListener { sortDialog() }
+        findViewById<View>(R.id.btnView).setOnClickListener { viewDialog() }
         findViewById<View>(R.id.btnNewText).setOnClickListener { newTextFile() }
         btnZip.setOnClickListener { guarded { zipSelected() } }
         btnHide.setOnClickListener { guarded { toggleHideSelected() } }
         btnLockItem.setOnClickListener { toggleLockSelected() }
         btnEdit.setOnClickListener { guarded { adapter.selected.firstOrNull()?.let { openEditor(it) } } }
         findViewById<View>(R.id.btnLock).setOnClickListener { lockMenu() }
+        findViewById<View>(R.id.btnNet).setOnClickListener { shareNetDialog() }
+        updateNetIcon()
         findViewById<View>(R.id.btnHidden).setOnClickListener { toggleHidden() }
         findViewById<View>(R.id.btnInfo).setOnClickListener { showAbout() }
         findViewById<View>(R.id.titleBox).setOnClickListener { showAbout() }
@@ -271,6 +283,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        updateNetIcon()
         updateStorage()
         if (hasAccess()) {
             if (!loaded) load(current)
@@ -305,6 +318,57 @@ class MainActivity : AppCompatActivity() {
         prefs.edit().putBoolean("sidebarVisible", show).apply()
     }
 
+    // ---------------- Pilihan tampilan (daftar / kotak) ----------------
+
+    private fun isMediaContext(): Boolean {
+        val c = virtualCat
+        return virtualTitle != null && c >= 0 && c < categories.size &&
+            (categories[c].label == "Gambar" || categories[c].label == "Video")
+    }
+
+    private fun viewKey() = if (isMediaContext()) "viewMedia" else "viewMain"
+
+    // Gambar & Video: default kotak sedang. Folder biasa: default daftar.
+    private fun currentViewMode() = prefs.getInt(viewKey(), if (isMediaContext()) 2 else 0)
+
+    private fun tileDp(mode: Int) = when (mode) { 1 -> 84; 2 -> 120; else -> 180 }
+
+    private fun spanFor(mode: Int): Int {
+        val w = recycler.width
+        return if (w <= 0) 3 else maxOf(2, w / dp(tileDp(mode)))
+    }
+
+    private fun applyViewMode() {
+        val mode = currentViewMode()
+        adapter.viewMode = mode
+        adapter.thumbPx = when (mode) { 0 -> 96; 1 -> 160; 2 -> 240; else -> 340 }
+        findViewById<View>(R.id.headerRow).visibility = if (mode == 0) View.VISIBLE else View.GONE
+        if (mode == 0) {
+            if (recycler.layoutManager is GridLayoutManager) recycler.layoutManager = LinearLayoutManager(this)
+        } else {
+            val gm = (recycler.layoutManager as? GridLayoutManager)
+                ?: GridLayoutManager(this, 3).also { recycler.layoutManager = it }
+            gm.spanCount = spanFor(mode)
+        }
+    }
+
+    private fun updateSpan() {
+        val m = adapter.viewMode
+        if (m != 0) (recycler.layoutManager as? GridLayoutManager)?.spanCount = spanFor(m)
+    }
+
+    private fun viewDialog() {
+        val key = viewKey()
+        val title = if (isMediaContext()) "Tampilan Gambar & Video" else "Tampilan daftar file"
+        AlertDialog.Builder(this).setTitle(title)
+            .setSingleChoiceItems(arrayOf("Daftar", "Kotak kecil", "Kotak sedang", "Kotak besar"), currentViewMode()) { d, which ->
+                prefs.edit().putInt(key, which).apply()
+                d.dismiss()
+                applyViewMode()
+                adapter.notifyDataSetChanged()
+            }.show()
+    }
+
     // ---------------- Pencarian, kategori, urutan ----------------
 
     private fun progress(title: String) = AlertDialog.Builder(this).setTitle(title)
@@ -324,6 +388,7 @@ class MainActivity : AppCompatActivity() {
         emptyText.text = "Tidak ada hasil"
         emptyText.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
         adapter.showPath = true
+        applyViewMode()
         adapter.submit(list)
         updateHeaders()
         placeViews.forEach { it.first.isActivated = false }
@@ -618,6 +683,105 @@ class MainActivity : AppCompatActivity() {
         catch (e: ActivityNotFoundException) { toast("Tidak ada browser terpasang") }
     }
 
+    // ---------------- Penampil foto & video bawaan ----------------
+
+    /** Buka foto/video di penampil bawaan; geser untuk foto/video lain di daftar yang sama. */
+    private fun openViewer(f: File) {
+        var list = adapter.snapshot().filter {
+            it.isFile && (Media.isImage(it) || Media.isVideo(it)) && (it == f || !isLocked(it) || sessionOpen())
+        }
+        if (!list.contains(f)) list = listOf(f)
+        MediaSession.items = list
+        startActivity(Intent(this, ViewerActivity::class.java).putExtra("index", list.indexOf(f)))
+    }
+
+    // ---------------- Berbagi lewat jaringan lokal (Wi-Fi / hotspot) ----------------
+
+    private fun updateNetIcon() {
+        val b = findViewById<ImageButton>(R.id.btnNet)
+        b.imageTintList = ColorStateList.valueOf(if (ShareHost.running) 0xFF2ECC71.toInt() else 0xFFFFFFFF.toInt())
+    }
+
+    private fun shareNetDialog() {
+        if (ShareHost.running) { showShareInfo(); return }
+        if (NetUtil.ipv4Addresses().isEmpty()) {
+            toast("Tidak ada jaringan lokal. Sambungkan ke Wi-Fi atau aktifkan hotspot dulu")
+            return
+        }
+        val dirHere = if (virtualTitle == null && !inCache(current)) current else root
+        val rbHere = RadioButton(this).apply { id = View.generateViewId(); text = "Folder ini: " + tabTitle(dirHere) }
+        val rbAll = RadioButton(this).apply { id = View.generateViewId(); text = "Seluruh penyimpanan internal" }
+        val rg = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL; addView(rbHere); addView(rbAll) }
+        rbHere.isChecked = true
+        val code = java.security.SecureRandom().nextInt(900000) + 100000
+        val pass = EditText(this).apply {
+            hint = "Kata sandi (kosong = tanpa kata sandi)"; setText(code.toString()); setSingleLine()
+        }
+        val cbWrite = CheckBox(this).apply { text = "Izinkan unggah, folder baru & hapus dari browser" }
+        val note = TextView(this).apply {
+            text = "Perangkat lain harus tersambung ke Wi-Fi atau hotspot yang sama. Buka alamat yang tampil di browser, " +
+                "nama pengguna bebas, kata sandi sesuai isian di atas. Koneksi tidak dienkripsi (HTTP), " +
+                "gunakan hanya di jaringan yang Anda percaya."
+            textSize = 12f
+            setPadding(0, dp(8), 0, 0)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(rg); addView(pass); addView(cbWrite); addView(note)
+        }
+        AlertDialog.Builder(this).setTitle("Berbagi lewat Wi-Fi / hotspot").setView(box)
+            .setPositiveButton("Mulai") { _, _ ->
+                startShare(if (rbAll.isChecked) root else dirHere, pass.text.toString().trim(), cbWrite.isChecked)
+            }
+            .setNegativeButton("Batal", null).show()
+    }
+
+    private fun startShare(dir: File, pw: String, write: Boolean) {
+        if (pw.isEmpty() && write) { toast("Isi kata sandi jika mengizinkan unggah/hapus"); return }
+        val doStart = {
+            val err = ShareHost.start(applicationContext, dir, if (pw.isEmpty()) null else pw, write)
+            if (err != null) toast("Gagal memulai server: $err")
+            else {
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
+                }
+                ContextCompat.startForegroundService(this, Intent(this, ShareService::class.java))
+                updateNetIcon()
+                showShareInfo()
+            }
+        }
+        if (isLocked(dir)) requirePin { doStart() } else doStart()
+    }
+
+    private fun showShareInfo() {
+        val s = ShareHost.server ?: return
+        val urls = NetUtil.ipv4Addresses().map { "http://$it:${s.port}" }
+        val sb = StringBuilder()
+        sb.append("Buka alamat ini di browser perangkat lain (harus di Wi-Fi/hotspot yang sama):\n\n")
+        if (urls.isEmpty()) sb.append("(jaringan tidak terdeteksi)\n") else urls.forEach { sb.append(it).append("\n") }
+        sb.append("\nFolder: ").append(s.root.path)
+        sb.append("\nNama pengguna: bebas")
+        sb.append("\nKata sandi: ").append(s.password ?: "(tanpa kata sandi)")
+        sb.append("\nMode: ").append(if (s.allowWrite) "unduh + unggah/hapus" else "hanya unduh")
+        val d = AlertDialog.Builder(this).setTitle("Berbagi aktif")
+            .setMessage(sb.toString())
+            .setPositiveButton("Salin alamat") { _, _ ->
+                val text = urls.firstOrNull() ?: ""
+                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("alamat", text))
+                toast("Alamat disalin")
+            }
+            .setNeutralButton("Hentikan") { _, _ ->
+                ShareHost.stop()
+                stopService(Intent(this, ShareService::class.java))
+                updateNetIcon()
+                toast("Berbagi dihentikan")
+            }
+            .setNegativeButton("Tutup", null).show()
+        d.findViewById<TextView>(android.R.id.message)?.setTextIsSelectable(true)
+    }
+
     // ---------------- Tentang ----------------
 
     private fun showAbout() {
@@ -841,6 +1005,7 @@ class MainActivity : AppCompatActivity() {
             .sortedWith(compareBy<File> { !it.isDirectory }.then(comparator()))
         pathText.text = displayPath(dir)
         emptyText.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+        applyViewMode()
         adapter.submit(list)
         updateHeaders()
         updateStorage()
@@ -1153,6 +1318,7 @@ class MainActivity : AppCompatActivity() {
         if (f.isDirectory) { load(f); return }
         if (f.extension.equals("apk", ignoreCase = true)) { installApk(f); return }
         if (Archives.isArchive(f)) { openArchive(f); return }
+        if (Media.isImage(f) || Media.isVideo(f)) { openViewer(f); return }
         if (f.extension.lowercase() in setOf("html", "htm")) { openInBrowser(f); return }
         if (isTextFile(f)) { openEditor(f); return }
         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", f)

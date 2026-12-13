@@ -56,3 +56,19 @@ Panel kiri menampilkan kartu penyimpanan (terpakai / total / tersedia + bar warn
 - **Kunci**: pilih item → **Kunci** (pertama kali membuat PIN 4–8 angka). Item terkunci bertanda gembok; membuka, menyalin, memindah, membagikan, menghapus, mengganti nama, menyeret, dll. meminta PIN (sesi terbuka 5 menit). **Buka kunci** juga butuh PIN. Ikon gembok di bar atas: kunci sesi sekarang / ubah PIN. 5× salah → tunggu 30 detik. Catatan: ini kunci di dalam TABFile, file tidak dienkripsi.
 - **HTML**: ketuk file .html/.htm → pilihan browser. Untuk mengedit: pilih file → **Edit teks**; di editor ada tombol **Browser** untuk pratinjau.
 - **Ikon**: Word, Excel, PowerPoint, PDF, HTML, teks punya ikon sendiri; kolom Jenis menampilkan nama jenisnya.
+
+## Tampilan Gambar & Video
+- Tombol **tampilan** (ikon kotak) di bar path: Daftar, Kotak kecil, Kotak sedang, Kotak besar. Berisi thumbnail asli foto dan video (video ada ikon play).
+- Kategori **Gambar** dan **Video** otomatis tampil sebagai kotak sedang; pilihan untuk kategori itu dan untuk folder biasa disimpan terpisah.
+- Mode Daftar juga menampilkan thumbnail kecil untuk foto/video. Pemilihan, seret, bagikan, kunci tetap bekerja di semua mode.
+
+## Penampil foto & pemutar video bawaan
+- Ketuk foto/video → dibuka di penampil bawaan. Geser kiri/kanan untuk foto/video berikutnya di daftar yang sama (hasil pencarian & kategori juga), cubit untuk zoom, ketuk dua kali untuk zoom cepat, ketuk sekali untuk menyembunyikan bilah.
+- Foto: JPG, PNG, GIF/WebP animasi, BMP, HEIC/HEIF, AVIF (Android 12+), ICO, SVG. Format yang tidak didukung perangkat (mis. TIFF) menampilkan pesan + tombol "buka dengan aplikasi lain".
+- Video (ExoPlayer): MP4, MKV, WebM, MOV, 3GP, FLV, MPEG-TS/PS, Ogg. Kemampuan akhir bergantung codec perangkat; AVI/WMV mungkin tidak didukung → tombol buka dengan aplikasi lain.
+- Bilah atas: tutup, bagikan, buka dengan aplikasi lain.
+
+## Berbagi file lewat Wi-Fi / hotspot
+- Ikon Wi-Fi di bar atas → pilih folder (folder ini / seluruh penyimpanan), kata sandi, dan apakah boleh unggah/hapus → **Mulai**. Alamat seperti `http://192.168.1.5:8080` muncul; buka di browser perangkat lain pada Wi-Fi/hotspot yang sama.
+- Halaman web: jelajah folder, unduh file (mendukung streaming video/lanjut unduh), unduh folder sebagai ZIP, dan (jika diizinkan) unggah banyak file dengan seret-lepas, folder baru, hapus.
+- Berjalan di latar belakang lewat notifikasi (ada tombol Hentikan). Item terkunci PIN dan file tersembunyi tidak ikut tampil. Koneksi HTTP biasa (tidak terenkripsi).

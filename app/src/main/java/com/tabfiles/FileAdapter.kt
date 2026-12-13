@@ -1,6 +1,7 @@
 package com.tabfiles
 
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.text.format.Formatter
 import android.view.LayoutInflater
 import android.view.View
@@ -19,18 +20,20 @@ class FileAdapter(
     private val onSelectionChanged: (Int) -> Unit,
     private val onDrag: (View, List<File>) -> Unit,
     private val compact: Boolean = false
-) : RecyclerView.Adapter<FileAdapter.VH>() {
+) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private var items: List<File> = emptyList()
     val selected = linkedSetOf<File>()
-    var showPath = false                      // mode daftar hasil: tampilkan folder asal di bawah nama
-    var isLocked: (File) -> Boolean = { false } // lencana gembok
+    var showPath = false                         // mode daftar hasil: tampilkan folder asal
+    var isLocked: (File) -> Boolean = { false }  // lencana gembok
+    var viewMode = 0                             // 0 daftar, 1..3 kotak (kecil/sedang/besar)
+    var thumbPx = 96                             // ukuran thumbnail yang diminta
     private val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
 
     private class Kind(val label: String, val icon: Int, val fg: Int, val bg: Int, val colored: Boolean = false)
 
-    private val imageExt = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "svg")
-    private val videoExt = setOf("mp4", "mkv", "avi", "mov", "webm", "3gp", "flv")
+    private val imageExt = Media.imageExt
+    private val videoExt = Media.videoExt
     private val audioExt = setOf("mp3", "wav", "ogg", "m4a", "flac", "aac", "opus")
     private val wordExt = setOf("doc", "docx", "odt", "rtf")
     private val sheetExt = setOf("xls", "xlsx", "ods", "csv", "tsv")
@@ -61,7 +64,13 @@ class FileAdapter(
         }
     }
 
-    class VH(v: View) : RecyclerView.ViewHolder(v) {
+    private fun isVideo(f: File) = f.extension.lowercase() in videoExt
+    private fun isMedia(f: File): Boolean {
+        val e = f.extension.lowercase()
+        return f.isFile && ((e in imageExt && e != "svg") || e in videoExt)
+    }
+
+    class ListVH(v: View) : RecyclerView.ViewHolder(v) {
         val check: CheckBox = v.findViewById(R.id.check)
         val icon: ImageView = v.findViewById(R.id.icon)
         val name: TextView = v.findViewById(R.id.name)
@@ -72,46 +81,116 @@ class FileAdapter(
         val lock: ImageView = v.findViewById(R.id.lock)
     }
 
+    class GridVH(v: View) : RecyclerView.ViewHolder(v) {
+        val thumb: ImageView = v.findViewById(R.id.gThumb)
+        val play: ImageView = v.findViewById(R.id.gPlay)
+        val sel: View = v.findViewById(R.id.gSel)
+        val check: CheckBox = v.findViewById(R.id.gCheck)
+        val lock: ImageView = v.findViewById(R.id.gLock)
+        val name: TextView = v.findViewById(R.id.gName)
+    }
+
     fun submit(list: List<File>) {
         items = list; selected.clear(); notifyDataSetChanged(); onSelectionChanged(0)
     }
 
     fun selectAll() { selected.addAll(items); notifyDataSetChanged(); onSelectionChanged(selected.size) }
     fun clearSelection() { selected.clear(); notifyDataSetChanged(); onSelectionChanged(0) }
+    fun snapshot(): List<File> = items
 
     private fun toggle(f: File) {
         val wasEmpty = selected.isEmpty()
         if (!selected.remove(f)) selected.add(f)
-        // Masuk/keluar mode pilih -> checkbox muncul/hilang di semua baris
+        // Masuk/keluar mode pilih -> checkbox muncul/hilang di semua item
         if (wasEmpty || selected.isEmpty()) notifyDataSetChanged() else notifyItemChanged(items.indexOf(f))
         onSelectionChanged(selected.size)
     }
 
-    override fun onCreateViewHolder(p: ViewGroup, t: Int) =
-        VH(LayoutInflater.from(p.context).inflate(R.layout.item_file, p, false))
+    override fun getItemViewType(position: Int) = if (viewMode == 0) 0 else 1
+
+    override fun onCreateViewHolder(p: ViewGroup, t: Int): RecyclerView.ViewHolder {
+        val inf = LayoutInflater.from(p.context)
+        return if (t == 0) ListVH(inf.inflate(R.layout.item_file, p, false))
+        else GridVH(inf.inflate(R.layout.item_grid, p, false))
+    }
 
     override fun getItemCount() = items.size
 
-    override fun onBindViewHolder(h: VH, pos: Int) {
+    override fun onBindViewHolder(h: RecyclerView.ViewHolder, pos: Int) {
         val f = items[pos]
+        if (h is ListVH) bindList(h, f) else if (h is GridVH) bindGrid(h, f)
+    }
+
+    // ---- ikon & thumbnail ----
+
+    private fun showIconList(iv: ImageView, k: Kind, d: Float) {
+        iv.scaleType = ImageView.ScaleType.FIT_CENTER
+        if (k.colored) {
+            iv.clearColorFilter()
+            iv.background = null
+            val p = (2 * d).toInt()
+            iv.setPadding(p, p, p, p)
+        } else {
+            iv.setColorFilter(k.fg)
+            iv.setBackgroundResource(R.drawable.bg_icon_tile)
+            iv.backgroundTintList = ColorStateList.valueOf(k.bg)
+            val p = (7 * d).toInt()
+            iv.setPadding(p, p, p, p)
+        }
+        iv.setImageResource(k.icon)
+    }
+
+    private fun showIconGrid(iv: ImageView, k: Kind, d: Float) {
+        iv.scaleType = ImageView.ScaleType.FIT_CENTER
+        val p = (22 * d).toInt()
+        iv.setPadding(p, p, p, p)
+        if (k.colored) { iv.clearColorFilter(); iv.setBackgroundColor(0xFFF3F6FA.toInt()) }
+        else { iv.setColorFilter(k.fg); iv.setBackgroundColor(k.bg) }
+        iv.setImageResource(k.icon)
+    }
+
+    private fun showPhoto(iv: ImageView, b: Bitmap) {
+        iv.clearColorFilter()
+        iv.background = null
+        iv.setPadding(0, 0, 0, 0)
+        iv.scaleType = ImageView.ScaleType.CENTER_CROP
+        iv.setImageBitmap(b)
+    }
+
+    private fun loadThumb(iv: ImageView, f: File) {
+        val px = thumbPx
+        val cached = Thumbs.get(f, px)
+        if (cached != null) { showPhoto(iv, cached); return }
+        Thumbs.load(f, px, isVideo(f), { iv.tag == f.path }) { bmp ->
+            if (bmp != null && iv.tag == f.path) showPhoto(iv, bmp)
+        }
+    }
+
+    private fun setupClicks(v: View, f: File) {
+        v.setOnClickListener { if (selected.isNotEmpty()) toggle(f) else onOpen(f) }
+        v.setOnLongClickListener {
+            when {
+                // Tekan lama pertama: masuk mode pilih dan pilih item ini
+                selected.isEmpty() -> { selected.add(f); notifyDataSetChanged(); onSelectionChanged(1) }
+                // Dalam mode pilih: tekan lama item yang belum dipilih = ikut dipilih
+                f !in selected -> toggle(f)
+                // Tekan lama item yang sudah dipilih = seret semua yang dipilih
+                else -> onDrag(v, selected.toList())
+            }
+            true
+        }
+    }
+
+    // ---- mode daftar ----
+
+    private fun bindList(h: ListVH, f: File) {
         val k = kindOf(f)
         val isSel = f in selected
         val d = h.itemView.resources.displayMetrics.density
         h.name.text = f.name
-        if (k.colored) {
-            // Ikon penuh-warna (Word/Excel/PowerPoint/PDF/HTML/teks)
-            h.icon.clearColorFilter()
-            h.icon.background = null
-            val p = (2 * d).toInt()
-            h.icon.setPadding(p, p, p, p)
-        } else {
-            h.icon.setColorFilter(k.fg)
-            h.icon.setBackgroundResource(R.drawable.bg_icon_tile)
-            h.icon.backgroundTintList = ColorStateList.valueOf(k.bg)
-            val p = (7 * d).toInt()
-            h.icon.setPadding(p, p, p, p)
-        }
-        h.icon.setImageResource(k.icon)
+        h.icon.tag = f.path
+        showIconList(h.icon, k, d)
+        if (isMedia(f)) loadThumb(h.icon, f)
         h.lock.visibility = if (isLocked(f)) View.VISIBLE else View.GONE
         h.date.text = fmt.format(Date(f.lastModified()))
         h.type.text = k.label
@@ -126,17 +205,29 @@ class FileAdapter(
         h.check.isChecked = isSel
         h.check.setOnClickListener { toggle(f) }
         h.itemView.isActivated = isSel
-        h.itemView.setOnClickListener { if (selected.isNotEmpty()) toggle(f) else onOpen(f) }
-        h.itemView.setOnLongClickListener {
-            when {
-                // Tekan lama pertama: masuk mode pilih (checkbox muncul) dan pilih item ini
-                selected.isEmpty() -> { selected.add(f); notifyDataSetChanged(); onSelectionChanged(1) }
-                // Dalam mode pilih: tekan lama item yang belum dipilih = ikut dipilih
-                f !in selected -> toggle(f)
-                // Tekan lama item yang sudah dipilih = seret semua yang dipilih ke aplikasi lain
-                else -> onDrag(h.itemView, selected.toList())
-            }
-            true
-        }
+        setupClicks(h.itemView, f)
+    }
+
+    // ---- mode kotak (thumbnail) ----
+
+    private fun bindGrid(h: GridVH, f: File) {
+        val k = kindOf(f)
+        val isSel = f in selected
+        val d = h.itemView.resources.displayMetrics.density
+        h.thumb.tag = f.path
+        showIconGrid(h.thumb, k, d)
+        if (isMedia(f)) loadThumb(h.thumb, f)
+        h.play.visibility = if (f.isFile && isVideo(f)) View.VISIBLE else View.GONE
+        h.name.text = f.name
+        // Kotak kecil: sembunyikan nama untuk foto/video agar bersih
+        h.name.visibility = if (viewMode == 1 && isMedia(f)) View.GONE else View.VISIBLE
+        h.lock.visibility = if (isLocked(f)) View.VISIBLE else View.GONE
+        h.sel.visibility = if (isSel) View.VISIBLE else View.GONE
+        h.check.visibility = if (selected.isNotEmpty()) View.VISIBLE else View.GONE
+        h.check.setOnCheckedChangeListener(null)
+        h.check.isChecked = isSel
+        h.check.setOnClickListener { toggle(f) }
+        h.itemView.isActivated = isSel
+        setupClicks(h.itemView, f)
     }
 }
